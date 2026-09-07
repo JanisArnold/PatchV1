@@ -10,16 +10,26 @@
 #   /volume1/docker/patch/data/     the memory database, from Phase 3 onward
 #
 # Before it will start, three things must be true:
-#   1. That models folder exists. If the container fails with a mount error,
-#      check the pool number with `df -h` — a share is usually /volume1/<name>,
-#      but it is not always volume1.
-#   2. A .gguf sits in it, and MODEL below names that exact file.
+#   1. The models folder exists and holds the .gguf. See models/README.md.
+#   2. MODEL_FILE below names that file exactly — mixed case and all.
 #   3. Nothing else is already listening on port 8080.
+#
+# If the log says "failed to open GGUF file ... No such file or directory",
+# it is one of the first two. Note that Docker does NOT error on a wrong host
+# path — it silently creates an empty directory and mounts that — so a typo in
+# the volume line looks exactly like a missing model. Check what the container
+# actually sees:
+#
+#   docker run --rm -v /volume1/docker/patch/models:/models alpine ls -la /models
 
 services:
   llama:
     image: ghcr.io/ggml-org/llama.cpp:server
     container_name: patch-llama
+
+    # While still getting this to start, "no" is kinder than a crash loop
+    # reprinting the same error every few seconds. Switch to unless-stopped
+    # once it comes up clean.
     restart: unless-stopped
 
     ports:
@@ -30,9 +40,13 @@ services:
       - /volume1/docker/patch/models:/models:ro
 
     # The :server image's entrypoint is llama-server itself, so everything here
-    # is appended as flags. Replace MODEL.gguf with the real filename.
+    # is appended as flags.
+    #
+    # The image already sets LLAMA_ARG_HOST, so --host below logs a harmless
+    # "will be overwritten by command line argument" warning. Being explicit is
+    # worth the noise.
     command: >
-      -m /models/MODEL.gguf
+      -m /models/gemma-4-E2B_q4_0-it.gguf
       --host 0.0.0.0
       --port 8080
       --ctx-size 4096
