@@ -108,7 +108,17 @@ class Brain:
         profile/command setting only."""
         lowered = user_text.lower()
         vision_keywords = ("what do you see", "look at", "camera", "image", "photo", "scene")
-        memory_keywords = ("remember", "what do you know", "what did i say", "my name", "i like", "i prefer")
+        # Direct memory cues plus references to the conversation itself. The
+        # latter matter: "what was my first question?" needs history in the
+        # prompt, and without these it would fall through to the smalltalk
+        # path that retrieves nothing and makes PATCH guess.
+        memory_keywords = (
+            "remember", "what do you know", "what did i say", "what did i ask",
+            "my name", "i like", "i prefer",
+            "first question", "what was my", "earlier", "you said", "you mentioned",
+            "last time", "before that", "previously", "a moment ago", "we talked",
+            "did i tell you", "do you recall", "what was the first",
+        )
         if any(keyword in lowered for keyword in vision_keywords):
             return "vision_requested"
         if any(keyword in lowered for keyword in memory_keywords):
@@ -259,8 +269,10 @@ class Brain:
             fact_lines = [f"- {fact.subject} {fact.predicate}: {fact.value}" for fact in bundle.facts]
             system_parts.append("Relevant remembered facts:\n" + "\n".join(fact_lines))
         if bundle.episodes:
+            # Clip each side: the gist is what matters for recall, and every
+            # prompt token is prompt-eval time on the Pi.
             episode_lines = [
-                f"- [{episode.created_at}] user said: {episode.user_text} / you replied: {episode.assistant_text}"
+                f"- [{episode.created_at}] user: {_clip(episode.user_text)} / you: {_clip(episode.assistant_text)}"
                 for episode in bundle.episodes
             ]
             system_parts.append("Relevant past exchanges:\n" + "\n".join(episode_lines))
@@ -297,6 +309,11 @@ class Brain:
 
 def tokenize_words(text: str) -> List[str]:
     return text.split()
+
+
+def _clip(text: str, max_chars: int = 120) -> str:
+    text = " ".join(text.split())
+    return text if len(text) <= max_chars else text[: max_chars - 1].rstrip() + "…"
 
 
 def render_debug_info(debug_info: Dict[str, object]) -> str:

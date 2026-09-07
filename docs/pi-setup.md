@@ -112,18 +112,24 @@ If the model still produces hidden thinking tokens despite `think: false` in the
 
 Keep the model ID aligned with the PATCH profile names in `config/settings.json`.
 
-### Speculative decoding (test after the basic pipeline works)
+### Speculative decoding (worth trying, but temper expectations on E2B)
 
-Gemma 4 ships a matching draft model (`gemma-4-e2b-it-qat-q4_0-unquantized-assistant`). A tiny drafter proposes several tokens and the main model verifies them in one pass — lossless quality, meaningfully faster. This is the single biggest free speedup available:
+A tiny "drafter" model proposes several tokens and the main model verifies them in one pass — lossless quality, faster *generation*. Two honest caveats before you invest time:
+
+- It only speeds up **generation** (the ~2.4 tok/s half). It does **nothing** for prompt evaluation, which is the larger part of the wait before PATCH starts speaking.
+- The drafter must share the main model's tokenizer/vocabulary and be roughly 10× smaller. E2B is already small, so a useful same-vocab drafter is ~200M params at most, and the smaller it is the lower its token-acceptance rate. The net speedup on a 2B-class model is often modest (and can be negative if acceptance is poor). This pays off far more on a large model than on E2B.
+
+If a compatible draft GGUF is available, test it and keep it only if `/perf` improves:
 
 ```bash
 ~/llama.cpp/build/bin/llama-server \
   -m ~/models/gemma-4-E2B_q4_0-it.gguf \
-  -md ~/models/gemma-4-e2b-assistant.gguf \
+  -md ~/models/<matching-draft-model>.gguf \
+  --draft-max 4 --draft-min 1 \
   ... (same flags as above)
 ```
 
-Compare `/perf` numbers with and without it.
+Compare `/perf` `llm_ms` with and without it on the *same* prompt. If it doesn't clearly win, drop it — the bigger speed levers are smaller prompts and a Pi 5.
 
 ### Run as a systemd service (after manual validation)
 

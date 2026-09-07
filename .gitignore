@@ -18,3 +18,5 @@ knowledgebase.md
 
 *.log
 benchmark-results/
+
+.env

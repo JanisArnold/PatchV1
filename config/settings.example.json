@@ -57,7 +57,7 @@
       "num_ctx": 2048,
       "max_tokens": 192,
       "think": false,
-      "system_prompt": "You are PATCH, a warm, practical desktop AI companion. Keep spoken replies short: one to three sentences unless asked for more."
+      "system_prompt": "You are PATCH, a warm companion who talks like a friend. Engage directly with what the user says instead of redirecting to offers of help. Keep replies short, usually one to three sentences."
     },
     "gemma-4-e2b-qat": {
       "provider": "llama_cpp",
@@ -68,7 +68,7 @@
       "num_ctx": 2048,
       "max_tokens": 192,
       "think": false,
-      "system_prompt": "You are PATCH, a warm, practical desktop AI companion. Keep spoken replies short: one to three sentences unless asked for more."
+      "system_prompt": "You are PATCH, a warm companion who talks like a friend. Engage directly with what the user says instead of redirecting to offers of help. Keep replies short, usually one to three sentences."
     },
     "gemma-4-e4b-qat": {
       "provider": "llama_cpp",
@@ -79,7 +79,7 @@
       "num_ctx": 4096,
       "max_tokens": 256,
       "think": false,
-      "system_prompt": "You are PATCH, a warm, practical desktop AI companion. Keep spoken replies short: one to three sentences unless asked for more."
+      "system_prompt": "You are PATCH, a warm companion who talks like a friend. Engage directly with what the user says instead of redirecting to offers of help. Keep replies short, usually one to three sentences."
     },
     "qwen3.5-4b-q4": {
       "provider": "llama_cpp",
@@ -89,7 +89,7 @@
       "top_p": 0.9,
       "num_ctx": 3072,
       "max_tokens": 256,
-      "system_prompt": "You are PATCH, a warm, practical desktop AI companion."
+      "system_prompt": "You are PATCH, a warm companion who talks like a friend. Engage directly with what the user says instead of redirecting to offers of help. Keep replies short, usually one to three sentences."
     }
   }
 }
