@@ -16,7 +16,28 @@ measurements before committing to the architecture.
    UGOS Pro ships Docker; the app-centre UI is optional, the CLI is what matters.
 2. Copy one GGUF onto NVMe — start with the model V0 already used, so behaviour
    is a known quantity.
-3. Run the `llama.cpp` server in a container by hand, no compose file yet.
+3. Run the server in a container by hand, no compose file yet. The image is
+   `ghcr.io/ggml-org/llama.cpp:server` — the plain CPU build, not `full` (adds
+   conversion tools you will never use) and not `light` (CLI only). Skip the
+   `-intel`, `-vulkan`, and `-openvino` variants for now; see "the iGPU" below.
+
+   ```bash
+   docker run -d --name patch-llama \
+     -v /volume1/patch/models:/models:ro \
+     -p 8080:8080 --cpus 3 \
+     ghcr.io/ggml-org/llama.cpp:server \
+     -m /models/<model>.gguf \
+     --host 0.0.0.0 --port 8080 \
+     --ctx-size 4096 --parallel 1 --threads 3
+   ```
+
+   **Pin the build tag** once this works. `:server` moves daily and a silent
+   `docker pull` should never be able to change PATCH's behaviour.
+
+   **Check the startup log says `AVX2 = 1`.** Recent CPU images dispatch to the
+   best instruction set at runtime and should pick the AVX2 path on Gracemont —
+   but confirm it rather than assume, because it is the difference between a
+   fast box and a slow one.
 4. Run `llama-bench` against the model. Record prompt-eval tok/s and generation
    tok/s.
 5. Send a realistic ~600-token prompt and time it end to end.
@@ -34,6 +55,15 @@ price a used mini PC.
 **If the fans are loud:** cap threads at 3 and pin with `--cpuset-cpus`. A
 companion that makes the NAS audible from the next room is a companion nobody
 turns on.
+
+**The iGPU, if the CPU numbers disappoint.** The N100's UHD graphics can run the
+model via `:server-vulkan` or `:server-intel` (SYCL), but temper expectations:
+generation speed is bound by memory bandwidth, and the iGPU shares the same
+single-channel DDR5 as the CPU, so the ceiling barely moves. Prompt evaluation is
+compute-bound and might improve. Both variants need `/dev/dri` passed into the
+container, which UGOS may complicate. Treat it as an experiment to run only after
+the CPU baseline is measured — `-vulkan` first, since it avoids the oneAPI
+runtime that `-intel` drags in.
 
 ---
 
@@ -130,17 +160,34 @@ Wi-Fi jitter. Use Ethernet while debugging so the network is not a variable.
 
 ## Phase 5 — The face
 
-1. Confirm the 2.1" display's interface first — DSI, SPI, and HDMI need different
-   rendering paths, and SPI panels have real bandwidth limits.
-2. Render directly to the framebuffer with no desktop environment.
-3. Eye states driven by the `state` messages already flowing: `idle`,
+The panel is a cheap AliExpress round LCD on an HDMI driver board, which is the
+easy case: no vendor kernel module, no device-tree overlay, no SPI bandwidth
+ceiling. It is an ordinary framebuffer.
+
+1. Get a picture at the right resolution first, before writing any render code.
+   Cheap HDMI boards frequently report wrong EDID or none at all, so expect to
+   force the mode in `/boot/firmware/config.txt` — `hdmi_force_hotplug=1` plus an
+   explicit `hdmi_cvt` line, or a `video=HDMI-A-1:<w>x<h>@60D` kernel parameter on
+   the KMS stack. Note the working lines in `pi/install.sh` the moment they work;
+   this is exactly the setting that gets lost on a reflash.
+2. Render straight to the framebuffer with SDL2 (pygame on KMSDRM or fbcon). No X,
+   no desktop.
+3. Design inside the inscribed circle. The panel is round, so the corners of the
+   framebuffer are simply not visible — anything that must be seen stays well
+   inside the circle.
+4. Eye states driven by the `state` messages already flowing: `idle`,
    `listening`, `thinking`, `speaking`, `error`, `disconnected`.
-4. Blinks and small idle motion, so it looks alive rather than frozen.
-5. Run the display in its own thread or process — a slow frame must never delay
+5. Blinks and small idle motion, so it looks alive rather than frozen.
+6. Run the display in its own thread or process — a slow frame must never delay
    audio.
 
-**Acceptance:** the face reacts within ~100 ms of a state change, and audio
-timings are unchanged with the display running.
+**Acceptance:** the face reacts within ~100 ms of a state change, audio timings
+are unchanged with the display running, and the display survives a reboot with no
+monitor ever attached.
+
+**Watch for:** the Pi dropping HDMI output when nothing is detected at boot —
+`hdmi_force_hotplug=1` exists for exactly this — and a frame loop that quietly
+eats a core. Cap it at 30 fps; the face does not need more.
 
 ---
 
@@ -179,7 +226,7 @@ are rare enough not to be annoying, and muting is instant and visible on the fac
 
 | Question | Blocks | When |
 |---|---|---|
-| What interface does the 2.1" display use? | Phase 5 rendering approach | before Phase 5, ideally now |
+| What resolution does the HDMI board actually report? | Phase 5 config.txt | Phase 5; interface itself is settled — HDMI |
 | Ethernet or Wi-Fi to the Pi? | latency stability | Phase 4 |
 | 8 GB, or upgrade to 16 GB? | model size and stack comfort | decide on Phase 0's numbers |
 | Which model, given real measured speed? | everything downstream | Phase 0 |

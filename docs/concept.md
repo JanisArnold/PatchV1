@@ -77,7 +77,8 @@ becomes possible.
 ## Hardware
 
 **Body — Raspberry Pi 4 (8 GB)**
-- 2.1" round display *(confirm the interface — DSI, SPI, or HDMI — it decides how the face is rendered)*
+- 2.1" round LCD on an HDMI driver board — an ordinary framebuffer, no vendor
+  driver or overlay needed; expect to force the mode in `config.txt`
 - USB microphone
 - Speaker (3.5 mm or USB)
 - A button for push-to-talk, at least at first

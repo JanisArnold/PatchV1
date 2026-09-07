@@ -69,7 +69,7 @@ the queued audio is dropped. Without it, talking over PATCH feels broken.
 
 | Service | Image / base | Job | Notes |
 |---|---|---|---|
-| `llama` | `ghcr.io/ggml-org/llama.cpp:server` | OpenAI-compatible completion endpoint | one model, always warm, `--parallel 1`, threads pinned below core count |
+| `llama` | `ghcr.io/ggml-org/llama.cpp:server` | OpenAI-compatible completion endpoint | plain CPU build, pinned to a build tag; one model, always warm, `--parallel 1`, threads below core count |
 | `stt` | faster-whisper (CTranslate2) | audio → text | int8 `base.en`, upgrade to `small.en` if accuracy demands; CTranslate2 beats whisper.cpp on x86 |
 | `tts` | Piper | text → audio, one sentence at a time | `en_US-lessac-medium`; ~20× real time on N100 |
 | `patch-core` | Python 3.12 slim | the conversation itself | the only service that holds state |
