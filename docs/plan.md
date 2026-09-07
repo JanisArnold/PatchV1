@@ -57,11 +57,19 @@ measurements before committing to the architecture.
    nothing. That is a search limitation, not a pull limitation. Three ways round
    it, best first:
 
-   - **Compose in the GUI.** Container Manager → Project → Create, and paste a
-     compose file naming the image in full: `ghcr.io/ggml-org/llama.cpp:server`.
-     A fully-qualified reference pulls straight from ghcr.io, and these images are
-     public so no login is needed. This is also the path the rest of the project
-     uses anyway, so it is worth getting working early.
+   - **Compose in the GUI.** Container Manager → Project → Create, and paste
+     [`docker/compose.phase0.yml`](../docker/compose.phase0.yml) — it names the
+     image in full as `ghcr.io/ggml-org/llama.cpp:server`. A fully-qualified
+     reference pulls straight from ghcr.io, and these images are public so no
+     login is needed. This is also the path the rest of the project uses anyway,
+     so it is worth getting working early.
+
+     Two things in that file may need adjusting for your Container Manager
+     version: `cpuset` and `mem_limit` are non-swarm keys that some compose
+     parsers reject (the equivalent is `deploy.resources.limits`), and the
+     healthcheck assumes the `curl` binary exists inside the image — if the
+     container reports unhealthy while the server is plainly answering, drop the
+     healthcheck rather than debugging it.
    - **Add ghcr.io as a custom registry**, if the Container Manager version
      exposes registry settings: name it `GitHub`, URL `ghcr.io`. Then it appears
      in the search UI like any other.

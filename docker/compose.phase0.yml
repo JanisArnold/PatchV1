@@ -1,0 +1,48 @@
+# PATCH — Phase 0 benchmark stack (one service, no PATCH code involved)
+#
+# Paste this into UGOS Container Manager > Project > Create, or run it over SSH
+# with `docker compose -f compose.phase0.yml up -d`.
+#
+# Before it will start, three things must be true:
+#   1. /volume1/patch/models exists and is a real shared folder — confirm the
+#      pool number with `df -h`, it is not always volume1.
+#   2. A .gguf sits in it, and MODEL below names that exact file.
+#   3. Nothing else is already listening on port 8080.
+
+services:
+  llama:
+    image: ghcr.io/ggml-org/llama.cpp:server
+    container_name: patch-llama
+    restart: unless-stopped
+
+    ports:
+      - "8080:8080"
+
+    volumes:
+      # host path : container path : read-only
+      - /volume1/patch/models:/models:ro
+
+    # The :server image's entrypoint is llama-server itself, so everything here
+    # is appended as flags. Replace MODEL.gguf with the real filename.
+    command: >
+      -m /models/MODEL.gguf
+      --host 0.0.0.0
+      --port 8080
+      --ctx-size 4096
+      --parallel 1
+      --threads 3
+
+    # Leave one of the N100's four cores for UGOS. Raising this to 4 usually
+    # buys little and makes the fans audible.
+    cpuset: "0-2"
+    mem_limit: 6g
+
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:8080/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      # Loading a multi-GB model from disk on first start is slow. Without a
+      # generous start_period the container is marked unhealthy before it has
+      # finished reading the model.
+      start_period: 180s

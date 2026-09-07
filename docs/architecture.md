@@ -78,6 +78,14 @@ Separate containers rather than one, because each has a different runtime and
 you will want to swap the model, the voice, or the recogniser independently.
 Traffic between them stays on the Docker bridge, so the extra hop is free.
 
+One caveat to settle in Phase 1: the widely-used Piper containers speak the
+Wyoming protocol rather than plain HTTP, so `tts` either means teaching
+`patch-core` a second protocol or wrapping Piper ourselves. Since Piper is a
+small binary plus a voice file, the third option is probably best — build it into
+the `patch-core` image and call it in-process. That removes a service, a
+protocol, and a network hop from the most latency-sensitive step in the turn.
+The heavier faster-whisper stack stays its own container regardless.
+
 Bind-mount two host directories from NVMe: `/models` (read-only) and `/data`
 (the SQLite database and logs). Both then survive container rebuilds and get
 picked up by the NAS's own backup and snapshot tooling.
