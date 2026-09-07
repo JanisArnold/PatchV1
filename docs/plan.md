@@ -30,7 +30,7 @@ measurements before committing to the architecture.
 
    ```bash
    docker run -d --name patch-llama \
-     -v /volume1/patch/models:/models:ro \
+     -v /volume1/docker/patch/models:/models:ro \
      -p 8080:8080 --cpus 3 \
      ghcr.io/ggml-org/llama.cpp:server \
      -m /models/<model>.gguf \
@@ -46,9 +46,16 @@ measurements before committing to the architecture.
    but confirm it rather than assume, because it is the difference between a
    fast box and a slow one.
 
-   Confirm the real mount path first with `df -h`. UGOS shared folders usually
-   live under `/volume1/<share>`, but the pool number depends on how the NAS was
-   set up, and `/volume1/patch/models` above is a guess.
+   Paths follow the existing `docker` shared folder, so PATCH sits alongside the
+   other projects already there:
+
+   ```
+   /volume1/docker/patch/models/   the .gguf files
+   /volume1/docker/patch/data/     the memory database, from Phase 3 onward
+   ```
+
+   If the container fails with a mount error, check the pool number with `df -h` —
+   a share is usually `/volume1/<name>`, but not always volume1.
 
    ### Getting the image without a shell
 
@@ -111,17 +118,22 @@ runtime that `-intel` drags in.
 
 Three containers, each independently testable with `curl`. No PATCH logic yet.
 
-1. `docker/compose.yml` with `llama`, `stt`, `tts`, health checks, restart
-   policies, and bind mounts for `/models` and `/data`.
+1. `docker/compose.yml` — the Phase 0 file grown up: `llama` plus `stt`, health
+   checks, restart policies, and bind mounts under `/volume1/docker/patch`.
 2. `llama` — always warm, `--parallel 1`, `--ctx-size 4096`, threads capped.
 3. `stt` — faster-whisper, `base.en` int8, HTTP endpoint taking a WAV.
-4. `tts` — Piper, HTTP endpoint taking a sentence and returning PCM.
+4. Piper: decide between a Wyoming container and building it into `patch-core`.
+   The latter is likely — see the caveat in
+   [architecture.md](architecture.md#containers) — in which case there is no
+   `tts` service and this step is a Phase 2 concern instead. Either way, prove
+   Piper synthesises acceptable audio on the N100 now, before it is wired into
+   anything.
 5. `docker/models/README.md` recording exactly which files were downloaded and
    from where, so this is reproducible after a disk failure.
 
-**Acceptance:** three `curl` commands — one completing text, one transcribing a
-recorded WAV, one synthesising a sentence to a playable file. The stack survives
-a NAS reboot and comes back on its own.
+**Acceptance:** completion and transcription both reachable with a `curl`
+one-liner, Piper produces a playable file, and the stack survives a NAS reboot
+and comes back on its own.
 
 **Measure:** transcription time for a 3 s clip (target under 400 ms), synthesis
 time for a 12-word sentence (target under 150 ms).

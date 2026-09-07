@@ -3,9 +3,16 @@
 # Paste this into UGOS Container Manager > Project > Create, or run it over SSH
 # with `docker compose -f compose.phase0.yml up -d`.
 #
+# Paths assume the existing `docker` shared folder, with PATCH as one project
+# inside it alongside the others:
+#
+#   /volume1/docker/patch/models/   the .gguf files
+#   /volume1/docker/patch/data/     the memory database, from Phase 3 onward
+#
 # Before it will start, three things must be true:
-#   1. /volume1/patch/models exists and is a real shared folder — confirm the
-#      pool number with `df -h`, it is not always volume1.
+#   1. That models folder exists. If the container fails with a mount error,
+#      check the pool number with `df -h` — a share is usually /volume1/<name>,
+#      but it is not always volume1.
 #   2. A .gguf sits in it, and MODEL below names that exact file.
 #   3. Nothing else is already listening on port 8080.
 
@@ -20,7 +27,7 @@ services:
 
     volumes:
       # host path : container path : read-only
-      - /volume1/patch/models:/models:ro
+      - /volume1/docker/patch/models:/models:ro
 
     # The :server image's entrypoint is llama-server itself, so everything here
     # is appended as flags. Replace MODEL.gguf with the real filename.
