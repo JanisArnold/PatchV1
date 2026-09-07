@@ -12,8 +12,15 @@ why it comes before a single line of application code.
 these documents is an estimate from N100 specifications. Replace them with
 measurements before committing to the architecture.
 
-1. Enable SSH on the DXP2800 and confirm `docker` and `docker compose` respond.
-   UGOS Pro ships Docker; the app-centre UI is optional, the CLI is what matters.
+1. Get a shell. UGOS Pro is Debian 12 underneath, but the terminal is off by
+   default — sign in as an administrator, then **Control Panel → Terminal →
+   enable SSH**, keep the security level high, and restrict access to the local
+   network. Then log in from any SSH client and confirm `docker` and
+   `docker compose` respond (expect to need `sudo`).
+
+   You do not strictly *need* SSH — see "getting the image without a shell" below
+   — but Phase 0 is a measurement phase, and `llama-bench`, `free -h`, container
+   logs, and temperature readings are all far easier with a shell than without.
 2. Copy one GGUF onto NVMe — start with the model V0 already used, so behaviour
    is a known quantity.
 3. Run the server in a container by hand, no compose file yet. The image is
@@ -38,6 +45,31 @@ measurements before committing to the architecture.
    best instruction set at runtime and should pick the AVX2 path on Gracemont —
    but confirm it rather than assume, because it is the difference between a
    fast box and a slow one.
+
+   Confirm the real mount path first with `df -h`. UGOS shared folders usually
+   live under `/volume1/<share>`, but the pool number depends on how the NAS was
+   set up, and `/volume1/patch/models` above is a guess.
+
+   ### Getting the image without a shell
+
+   The Container Manager's image search only covers Docker Hub, and llama.cpp
+   publishes to GitHub's registry instead — so searching for it in the UI finds
+   nothing. That is a search limitation, not a pull limitation. Three ways round
+   it, best first:
+
+   - **Compose in the GUI.** Container Manager → Project → Create, and paste a
+     compose file naming the image in full: `ghcr.io/ggml-org/llama.cpp:server`.
+     A fully-qualified reference pulls straight from ghcr.io, and these images are
+     public so no login is needed. This is also the path the rest of the project
+     uses anyway, so it is worth getting working early.
+   - **Add ghcr.io as a custom registry**, if the Container Manager version
+     exposes registry settings: name it `GitHub`, URL `ghcr.io`. Then it appears
+     in the search UI like any other.
+   - **Sideload a tar**, if the NAS cannot reach ghcr.io at all. On a PC with
+     Docker: `docker pull ghcr.io/ggml-org/llama.cpp:server`, then
+     `docker save -o llama-server.tar ghcr.io/ggml-org/llama.cpp:server`, copy the
+     tar to a NAS share, and import it from the Images tab. Clumsy, but it works
+     with no registry access whatsoever.
 4. Run `llama-bench` against the model. Record prompt-eval tok/s and generation
    tok/s.
 5. Send a realistic ~600-token prompt and time it end to end.
