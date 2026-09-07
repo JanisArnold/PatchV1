@@ -1,94 +1,152 @@
 # Architecture
 
-## Goal
+## Topology
 
-PATCH is organized around a Pi-first hot path:
+```
+┌─────────────────────────────┐         ┌──────────────────────────────────────┐
+│  Raspberry Pi 4  — "body"   │         │  DXP2800 (N100) — "brain"            │
+│                             │         │  Docker Compose stack                │
+│  ┌───────────┐              │         │                                      │
+│  │ USB mic   │─┐            │         │   ┌────────────────────────────────┐ │
+│  └───────────┘ │  PCM 16k   │         │   │ patch-core                     │ │
+│                ├────────────┼────ws───┼──▶│  WebSocket server              │ │
+│  ┌───────────┐ │  binary    │         │   │  turn lifecycle + state machine│ │
+│  │ button    │─┘            │         │   │  prompt building + retrieval   │ │
+│  └───────────┘              │         │   │  sentence assembler            │ │
+│                             │         │   │  SQLite memory (bind mount)    │ │
+│  ┌───────────┐   PCM out    │         │   └───┬────────┬─────────┬─────────┘ │
+│  │ speaker   │◀─────────────┼────ws───┼───────┤        │         │           │
+│  └───────────┘   binary     │         │       ▼        ▼         ▼           │
+│                             │         │   ┌──────┐ ┌───────┐ ┌───────┐       │
+│  ┌───────────┐   state      │         │   │ stt  │ │ llama │ │ tts   │       │
+│  │ 2.1" face │◀─────────────┼────ws───┼───│      │ │       │ │       │       │
+│  └───────────┘   JSON       │         │   └──────┘ └───────┘ └───────┘       │
+└─────────────────────────────┘         └──────────────────────────────────────┘
+        thin client                              everything else
+     ~300 lines, few deps                   models on NVMe, DB on NVMe
+```
 
-1. capture input
-2. classify the turn cheaply
-3. retrieve only the minimum context needed
-4. generate a reply through `llama.cpp`, streaming tokens as they arrive
-5. speak/print sentence-by-sentence while generation continues
-6. do memory maintenance in the background
+One WebSocket carries all three streams — audio up, audio down, state events —
+multiplexed by frame type. One connection means no per-turn handshake cost and
+one obvious thing to monitor.
 
-Two rules drive the design:
+## Why a WebSocket and not HTTP
 
-- display and camera features must react to state changes, not block the reply path
-- the LLM is ~95% of the wait, so perceived speed comes from streaming and from keeping prompts small
+Three requirements rule out request/response: audio must flow up *while* it is
+being spoken, audio must flow down *while* it is being generated, and the
+display must react to state changes that are not tied to any request. A single
+persistent bidirectional socket handles all three and costs nothing to keep open
+on a LAN.
 
-## Runtime shape
+## Protocol sketch
 
-- `orchestrator`
-  Owns commands, turn lifecycle, runtime mode, state changes, streaming fan-out, and background task dispatch.
-- `brain`
-  Classifies turns, chooses a minimal retrieval plan, builds prompts, and talks to the configured provider. Also hosts the `MemoryDistiller`, the single background LLM prompt that refreshes the summary and extracts facts.
-- `memory`
-  Three tiers: recent turns, episodic exchanges, and durable facts, all in SQLite. Facts and episodes are indexed with SQLite FTS5 and ranked with BM25 (episodic optionally in LanceDB with vector search).
-- `streaming`
-  `SentenceAssembler` turns the token stream into complete sentences so TTS can start speaking early.
-- `perf`
-  Append-only JSONL performance log: one line per turn instead of many SQLite rows. On a Pi, telemetry must stay cheaper than the work it measures.
-- `providers`
-  Runtime integrations. `llama.cpp` via external `llama-server` is the default target and supports SSE streaming, prompt caching, reply caps, and a thinking toggle.
-- `adapters`
-  Input/output backends plus reserved display and vision slots.
-- `background worker`
-  Handles episodic indexing and summary/fact distillation after the user already has the reply. It owns its own SQLite connection (created inside the worker thread) and survives individual task failures. It waits for the foreground to go idle before each task, so a background LLM call never competes with the user's turn for the single `llama-server`.
+Binary frames are raw audio. Text frames are JSON control and state messages.
 
-## Hot path vs background path
+**Pi → NAS**
 
-### Hot path
+| Message | Type | Meaning |
+|---|---|---|
+| audio chunk | binary | 16 kHz mono s16le, 20 ms frames, sent while the button is held / VAD is open |
+| `{"t":"utterance_start"}` | json | user began speaking |
+| `{"t":"utterance_end"}` | json | user stopped; transcribe and reply |
+| `{"t":"cancel"}` | json | barge-in — stop generating and stop speaking |
+| `{"t":"hello","client":"pi","caps":{...}}` | json | sent on connect; declares sample rates and display size |
 
-- text input now, STT transcript later
-- cheap turn classification (decides how much memory to retrieve — nothing else)
-- selective retrieval: facts + top-3 episodic memories only when the turn needs them
-- `llama.cpp` reply generation, streamed
-- token stream -> terminal, or sentence stream -> TTS
+**NAS → Pi**
 
-### Background path
+| Message | Type | Meaning |
+|---|---|---|
+| audio chunk | binary | 22.05 kHz mono s16le TTS output, streamed per sentence |
+| `{"t":"state","v":"listening\|thinking\|speaking\|idle\|error"}` | json | drives the face |
+| `{"t":"transcript","text":...,"final":bool}` | json | optional, for debugging and for showing on the display |
+| `{"t":"speech_end"}` | json | all audio for this turn has been sent |
 
-- episodic index writes (embedding happens here, never on the hot path)
-- every `summary_turn_window` turns: one distillation LLM call that updates the rolling summary *and* extracts durable facts (one prompt, two outputs)
-- future: consolidation of old episodes into compact facts
+Barge-in matters more than it sounds. If PATCH is three sentences into a reply
+and you start talking, the Pi sends `cancel`, the NAS aborts the generation, and
+the queued audio is dropped. Without it, talking over PATCH feels broken.
 
-This split keeps the Pi focused on user-visible latency. SQLite runs in WAL mode so the two paths write through separate connections without blocking each other, and the worker waits for an idle signal before each task so background LLM calls queue behind foreground turns instead of running concurrently with them.
+## Containers
 
-## Thinking policy
+| Service | Image / base | Job | Notes |
+|---|---|---|---|
+| `llama` | `ghcr.io/ggml-org/llama.cpp:server` | OpenAI-compatible completion endpoint | one model, always warm, `--parallel 1`, threads pinned below core count |
+| `stt` | faster-whisper (CTranslate2) | audio → text | int8 `base.en`, upgrade to `small.en` if accuracy demands; CTranslate2 beats whisper.cpp on x86 |
+| `tts` | Piper | text → audio, one sentence at a time | `en_US-lessac-medium`; ~20× real time on N100 |
+| `patch-core` | Python 3.12 slim | the conversation itself | the only service that holds state |
 
-Reasoning ("thinking") tokens are generated and then discarded before the spoken reply. At Pi speeds (~2.3 tok/s) a wrong heuristic that enables thinking costs ~90 seconds per turn, far more than thinking gains on a typical companion question. So thinking is **off by default**, set per profile (`think: false`) and toggled per session with `/reasoning on|off`. There is no automatic per-turn thinking decision.
+Separate containers rather than one, because each has a different runtime and
+you will want to swap the model, the voice, or the recogniser independently.
+Traffic between them stays on the Docker bridge, so the extra hop is free.
 
-## Turn ordering
+Bind-mount two host directories from NVMe: `/models` (read-only) and `/data`
+(the SQLite database and logs). Both then survive container rebuilds and get
+picked up by the NAS's own backup and snapshot tooling.
 
-The user turn is saved to memory only after generation completes. This matters: recent-turn retrieval would otherwise include the current message, duplicating it in the prompt.
+## Anatomy of a turn
 
-## Runtime modes
+The numbers are targets to measure against, not promises.
 
-- `fast`
-  Pi default. Minimal retrieval and small context.
-- `balanced`
-  Richer retrieval for desktop or slower exploratory testing.
-- `vision_test`
-  Reserved for future camera-triggered turns without making camera part of normal chat.
+```
+  t=0.0   button pressed          Pi: state → listening, start streaming audio
+  0.0–2.5 user speaks             NAS: whisper transcribes incrementally
+  2.5     button released         Pi sends utterance_end
+  2.6     transcript final        ~100 ms tail, most of it already done
+  2.6     retrieval               SQLite FTS5: facts + top-3 episodes, ~5 ms
+  2.7     prompt eval             ~600 tokens at ~80 tok/s ≈ 750 ms
+  3.5     first token             NAS: state → speaking
+  3.5–4.0 first sentence forms    ~15 tokens at ~9 tok/s
+  4.0     Piper synthesises       ~60 ms for a short sentence
+  4.1     FIRST AUDIO OUT OF SPEAKER
+  4.1+    rest streams behind it, sentence by sentence
+```
 
-## State channel
+**Time to first audio ≈ 1.5 s after the user stops talking.** On the Pi that
+same turn was 20–40 s. This is the whole point of the rebuild, and it is the
+number every phase gets judged against.
 
-The orchestrator emits runtime states:
+## Failure behaviour
 
-- `idle`
-- `thinking` (from input until the first token — the natural "pondering eyes" window)
-- `speaking` (from the first streamed token)
-- `error`
+| Failure | Behaviour |
+|---|---|
+| NAS off, container down, LAN drop | Pi shows a distinct "disconnected" face, retries with backoff, never blocks |
+| Model still loading after NAS boot | `patch-core` reports `error` state until `llama` health check passes |
+| STT returns empty | PATCH says nothing and returns to idle; no invented input |
+| Generation exceeds a time cap | truncate at a sentence boundary, speak what exists |
+| Pi loses power | stateless client, comes back and reconnects; no data lives on the Pi |
 
-The CLI can ignore them, debug mode can print them, and a future eye-display adapter can map them to animations.
+The database lives only on the NAS. The Pi holds nothing worth backing up,
+which means reflashing it is a non-event.
 
-## Voice loop proving ground
+## Repository layout to build toward
 
-Before full app-level voice integration, the repo supports a standalone Pi voice-loop harness:
+```
+docker/
+  compose.yml               the four services
+  patch-core/Dockerfile
+  models/README.md          which GGUF/whisper/piper files to fetch, and how
+core/                       the NAS application (Python)
+  server.py                 websocket server, connection lifecycle
+  session.py                one connected client, its state machine
+  turn.py                   the turn: retrieve → prompt → stream → speak
+  streaming.py              token → sentence assembler
+  memory/                   SQLite store, FTS5 retrieval, distillation
+  services/                 thin clients for llama / stt / tts
+  config.py
+pi/                         the thin client (Python)
+  client.py                 websocket, audio in, audio out
+  display.py                the face
+  install.sh                everything a fresh Pi OS Lite image needs
+docs/
+tests/
+```
 
-1. record audio with ALSA
-2. transcribe with whisper.cpp `small.en` (or Vosk as fallback)
-3. send transcript through PATCH with an `on_sentence` callback
-4. synthesize each completed sentence with Piper while the LLM keeps generating
-5. play sentences in order and log timings, including time-to-first-audio
+## Deliberately deferred
 
-This keeps audio bring-up measurable before it becomes part of the main runtime.
+- **Camera.** The N100 can run a multimodal model, but vision belongs after the
+  voice loop is solid.
+- **Wake word.** Push-to-talk first. Wake-word detection eventually runs on the
+  NAS with the Pi as an always-open microphone — the Pi should not be doing that
+  work either.
+- **Multiple clients.** The protocol assumes one Pi. Nothing in it prevents a
+  second, but no effort goes into that until one works.
+- **Cloud escalation.** Designed around, never depended on.
