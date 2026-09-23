@@ -11,7 +11,7 @@
 #
 # Before it will start, three things must be true:
 #   1. The models folder exists and holds the .gguf. See models/README.md.
-#   2. MODEL_FILE below names that file exactly — mixed case and all.
+#   2. The -m flag below names that file exactly — mixed case and all.
 #   3. Nothing else is already listening on port 8080.
 #
 # If the log says "failed to open GGUF file ... No such file or directory",
@@ -27,11 +27,12 @@ services:
     image: ghcr.io/ggml-org/llama.cpp:server
     container_name: patch-llama
 
-    # While still getting this to start, "no" is kinder than a crash loop
-    # reprinting the same error every few seconds. Switch to unless-stopped
-    # once it comes up clean.
+    # If it ever fails to start, set this to "no" while debugging — a crash
+    # loop reprints the same error every few seconds.
     restart: unless-stopped
 
+    # Exposed to the LAN for benchmarking only. In the real stack (compose.yml)
+    # llama has no published port; only patch-core is reachable.
     ports:
       - "8080:8080"
 
@@ -52,10 +53,30 @@ services:
       --ctx-size 4096
       --parallel 1
       --threads 3
+      --threads-batch 4
 
-    # Leave one of the N100's four cores for UGOS. Raising this to 4 usually
-    # buys little and makes the fans audible.
-    cpuset: "0-2"
+    # Threads are split by phase, because the two phases hit different limits:
+    #
+    #   --threads 3        generation. Bound by memory bandwidth (one DDR5
+    #                      channel), so a 4th core would mostly wait on RAM.
+    #                      It also runs while TTS speaks, and TTS needs a core.
+    #   --threads-batch 4  prompt eval. Bound by compute, so it scales with
+    #                      cores, and nothing else runs while it does.
+    #
+    # cpuset must cover all four cores, or --threads-batch 4 just
+    # oversubscribes three.
+    #
+    # Measured 2026-09-23 against the old cpuset "0-2" / 3-thread config, on a
+    # 546-token prompt: prompt eval 23.3 -> 27.2 tok/s (+17%), generation
+    # unchanged at ~8.5 tok/s. Short and long prompts gained the same ~17%.
+    # If generation ever drops, something else on the box is competing for
+    # the 4th core.
+    #
+    # To measure, send a ~600-token prompt with "cache_prompt": false (a
+    # repeated prompt is otherwise served from cache and skips prompt eval)
+    # and read .timings.prompt_per_second / .predicted_per_second from
+    # POST /completion. See docs/model-candidates.md.
+    cpuset: "0-3"
     mem_limit: 6g
 
     healthcheck:
