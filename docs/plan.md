@@ -114,9 +114,29 @@ prompts are not faster per token. Generation is 9.4 tok/s at short context. The
 11.3 above was a boost-clock reading. Both still pass or miss as before. Details
 in [model-candidates.md](model-candidates.md#tuning-once-a-model-is-chosen).
 
-Still to do: prove the cache hit (step 5), record RAM headroom with
-`docker stats` and `free -h`, find out why one long-prompt run ended in a
-connection reset, and benchmark Qwen3.5 against the Gemma baseline.
+**Cache hit, 2026-09-23 (`bench.py --cache`): proven.** Five follow-up turns on
+top of the 546- and 1287-token conversations evaluated only **9–18 tokens**
+each, in 0.4–1.1 s. That puts estimated first audio at 1.8–2.9 s, before STT
+and TTS. The design's central assumption holds.
+
+Two side findings from the same run:
+
+- **Both "prime" requests evaluated only 5 tokens,** even though the slot had
+  just held a different prompt. The server restored both conversations from
+  earlier benchmark runs. That is almost certainly llama-server's host-RAM prompt
+  cache (`--cache-ram`), which keeps evicted slot states in memory. The
+  llama.cpp version this was measured on defaults it to 8 GiB, above the
+  container's 6 GB `mem_limit`. That is the prime suspect for the earlier
+  connection reset: an OOM kill once enough states had piled up. Confirm the
+  flag in the startup log, then cap it explicitly.
+- **Generation ran at ~11 tok/s** in short turns with pauses between them,
+  against 9.4 in the back-to-back speed test. Real conversation is bursty, so
+  the boost clock may cover most first sentences. Don't plan on it, but don't
+  be surprised by it.
+
+Still to do: cap `--cache-ram` and confirm the reset was an OOM kill, record
+RAM headroom with `docker stats` and `free -h`, and benchmark Qwen3.5 against
+the Gemma baseline.
 
 **If it fails:** stop and reconsider before building anything. Options in order
 of preference — drop to a smaller model (Qwen3.5 2B); try a smaller quant, since

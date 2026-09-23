@@ -216,6 +216,14 @@ background jobs to slot 1, using the `id_slot` request field:
 --cache-type-k q8_0 --cache-type-v q8_0   # halves the KV memory that costs
 ```
 
+A possible alternative turned up in Phase 0. Recent llama-server builds keep
+evicted slot states in a host-RAM prompt cache (`--cache-ram`) and restore
+them by prefix match. In the cache test, a conversation displaced by other
+prompts came back after evaluating only 5 tokens. If that holds up, one slot plus a
+bounded RAM cache may do the job of two slots. Either way the RAM cache needs
+an explicit cap below the container's memory limit, because its default is
+larger than the whole box can spare.
+
 V0 insisted on `--parallel 1` because concurrent requests halved throughput on
 the Pi. The idle gate already prevents concurrency. What a second slot changes
 is where the KV cache lives, not how many requests run at once.
