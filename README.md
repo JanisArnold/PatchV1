@@ -18,17 +18,22 @@ The fix is to split the device in two:
   synthesis, memory, and the conversation loop.
 
 They talk over one WebSocket on the LAN. Latency across the wire is under a
-millisecond; the model runs 4–15× faster than it did on the Pi. Same hardware in
-your hands, a very different experience.
+millisecond. On the NAS, measured with the same model, generation is ~4× faster
+and prompt evaluation ~5× faster than on the Pi. That is enough for a
+conversation, but only if the software is built around the model's prompt cache.
+That constraint shapes most of the design.
 
 ## Documents
 
 - [The idea](docs/concept.md) — what PATCH is meant to be, and the rules it must obey
-- [Architecture](docs/architecture.md) — the two boxes, the protocol, the containers
+- [Architecture](docs/architecture.md) — the two boxes, the protocol, the containers, the prompt cache
 - [Build plan](docs/plan.md) — phased plan with acceptance criteria, starting from zero
+- [Model candidates](docs/model-candidates.md) — LLM, STT, and TTS options to benchmark, and tuning notes
 
 ## Status
 
-Planning. No code on this branch yet. The previous implementation lives in full
-on `main` (commit `4ae3818`) and is worth reading for the memory design and the
+Phase 0, in progress. `llama-server` runs on the NAS from
+[docker/compose.phase0.yml](docker/compose.phase0.yml) and the Gemma baseline is
+measured. No application code yet. The previous implementation lives in full on
+`main` (commit `4ae3818`) and is worth reading for the memory design and the
 sentence-streaming trick, both of which carry over.

@@ -42,10 +42,12 @@ scp admin@<pi-ip>:~/models/gemma-4-E2B_q4_0-it.gguf .
 
 ## Later additions
 
-- **STT** — faster-whisper `base.en` int8, pulled by the `stt` container on first
-  run into its own cache mount. Record the exact model id here once chosen.
-- **TTS** — Piper `en_US-lessac-medium` (`.onnx` plus `.onnx.json`). Under 100 MB
-  of RAM and well under 100 ms per sentence on hardware far slower than the N100.
+- **STT** — Moonshine v2 or faster-whisper `base.en` int8, decided in Phase 1.
+- **TTS** — Piper `en_US-lessac-medium` or Kokoro-82M, decided in Phase 1.
+
+Both choices are open; the candidates and how to compare them are in
+[docs/model-candidates.md](../../docs/model-candidates.md). Record the exact
+model ids and file names here once chosen.
 
 ## After a model changes
 

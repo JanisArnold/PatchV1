@@ -42,22 +42,32 @@ support was theoretical. Speech recognition on-device took longer than the
 speech itself.
 
 **V1 assumption:** the Pi runs no inference at all. An Intel N100 with DDR5
-memory does the thinking. That reopens choices V0 had to refuse:
+memory does the thinking. The hope was that this would reopen choices V0 had to
+refuse. The measurements say it reopens fewer than hoped.
 
-| | Pi 4 (V0) | DXP2800 (V1) |
-|---|---|---|
-| Prompt evaluation | ~5.7 tok/s | ~60–100 tok/s |
-| Generation (4B q4) | ~2.3 tok/s | ~8–10 tok/s |
-| Time to first spoken word | 15–40 s | 1.5–3 s |
-| Speech recognition | slower than real time | ~10× real time |
-| Speech synthesis | ~1–2× real time | ~20× real time |
-| Usable context | 2048 tokens | 4096–8192 tokens |
-| Reasoning tokens | unaffordable | affordable when asked for |
+Measured on both boxes with Gemma 4 E2B Q4_0:
 
-The honest limit: an N100 makes a 2–4B model *conversational*. It does not make
-an 8B model conversational. The sweet spot stays small — the win is that a small
-model now responds fast enough to hold a conversation, not that a bigger model
-becomes possible.
+| | Pi 4 (V0) | DXP2800 (V1) | |
+|---|---|---|---|
+| Prompt evaluation | ~5.7 tok/s | **27 tok/s** | measured 2026-09-23, 546-token prompt |
+| Generation | ~2.3 tok/s | **9.4 tok/s** | sustained clock; falls to 7.9 at ~1300 ctx |
+| Time to first spoken word | 15–40 s | ~2.9 s | estimated, requires a warm prompt cache |
+| Speech recognition | slower than real time | not yet measured | |
+| Speech synthesis | ~1–2× real time | not yet measured | |
+| Reasoning tokens | unaffordable | still unaffordable | ~37 ms per prompt token |
+
+Roughly 4× on generation and 5× on prompt eval. Real, but less than hoped on the
+half that matters most.
+
+The honest limits:
+
+- An N100 makes a 2–4B model *conversational*. It does not make an 8B model
+  conversational. The sweet spot stays small.
+- **Prompt tokens are still expensive** — ~37 ms each. The V0 discipline of small
+  prompts, tight retrieval, and no reasoning tokens was not a Pi quirk to be
+  discarded. It is still the design.
+- The win is a small model responding fast enough to hold a conversation, not a
+  bigger model becoming possible or a longer prompt becoming affordable.
 
 ## The rules this build must obey
 
@@ -73,6 +83,9 @@ becomes possible.
    thresholds live in config files and environment variables.
 6. **The Pi image stays reproducible.** Whatever the Pi needs must be
    installable from a short script, because it will be reflashed.
+7. **A user turn pays only for the user's words.** Everything else in the prompt
+   must already be in the model's cache when they finish speaking. Expensive
+   prompt changes happen during idle time, never on someone's turn.
 
 ## Hardware
 
@@ -86,9 +99,10 @@ becomes possible.
 
 **Brain — UGREEN NASync DXP2800**
 - Intel N100, 4 cores, AVX2
-- 8 GB DDR5 — **upgrading to 16 GB is the single best money-for-comfort
-  purchase in this project**; UGOS Pro itself uses 2–3 GB and the stack wants
-  ~4.5 GB
+- 8 GB DDR5 in a **single SODIMM slot — single-channel, always**. A 16 GB stick
+  buys headroom (UGOS takes 2–3 GB before PATCH starts, the stack wants ~4.5 GB)
+  but **no speed**: generation is capped by one channel of DDR5-4800 bandwidth,
+  and there is no second slot to fix that
 - 2.5 GbE, NVMe slot for models and the database
 - UGOS Pro with Docker and Docker Compose, which is what makes this whole plan
   possible

@@ -8,22 +8,24 @@
 │                             │         │  Docker Compose stack                │
 │  ┌───────────┐              │         │                                      │
 │  │ USB mic   │─┐            │         │   ┌────────────────────────────────┐ │
-│  └───────────┘ │  PCM 16k   │         │   │ patch-core                     │ │
+│  └───────────┘ │  PCM 16k   │         │   │ patch-core        (port 8765)  │ │
 │                ├────────────┼────ws───┼──▶│  WebSocket server              │ │
 │  ┌───────────┐ │  binary    │         │   │  turn lifecycle + state machine│ │
 │  │ button    │─┘            │         │   │  prompt building + retrieval   │ │
 │  └───────────┘              │         │   │  sentence assembler            │ │
-│                             │         │   │  SQLite memory (bind mount)    │ │
-│  ┌───────────┐   PCM out    │         │   └───┬────────┬─────────┬─────────┘ │
-│  │ speaker   │◀─────────────┼────ws───┼───────┤        │         │           │
-│  └───────────┘   binary     │         │       ▼        ▼         ▼           │
-│                             │         │   ┌──────┐ ┌───────┐ ┌───────┐       │
-│  ┌───────────┐   state      │         │   │ stt  │ │ llama │ │ tts   │       │
-│  │ 2.1" face │◀─────────────┼────ws───┼───│      │ │       │ │       │       │
-│  └───────────┘   JSON       │         │   └──────┘ └───────┘ └───────┘       │
-└─────────────────────────────┘         └──────────────────────────────────────┘
-        thin client                              everything else
-     ~300 lines, few deps                   models on NVMe, DB on NVMe
+│                             │         │   │  TTS, in-process *             │ │
+│  ┌───────────┐   PCM out    │         │   │  SQLite memory                 │ │
+│  │ speaker   │◀─────────────┼────ws───┼───│  background jobs + cache warm  │ │
+│  └───────────┘   binary     │         │   └───────┬───────────────┬────────┘ │
+│                             │         │           ▼               ▼          │
+│  ┌───────────┐   state      │         │      ┌─────────┐    ┌──────────┐     │
+│  │ 2.1" face │◀─────────────┼────ws───┼──    │  stt    │    │  llama   │     │
+│  └───────────┘   JSON       │         │      │ (inner) │    │ (inner)  │     │
+└─────────────────────────────┘         │      └─────────┘    └──────────┘     │
+        thin client                     └──────────────────────────────────────┘
+     ~300 lines, few deps                  only patch-core is reachable from the LAN
+
+  * pending the Phase 1 Piper-vs-Kokoro test; see "Containers"
 ```
 
 One WebSocket carries all three streams — audio up, audio down, state events —
@@ -40,26 +42,44 @@ on a LAN.
 
 ## Protocol sketch
 
-Binary frames are raw audio. Text frames are JSON control and state messages.
+Binary frames are audio. Text frames are JSON control and state messages.
+
+Every turn has an integer id, assigned by the Pi at `utterance_start` and echoed
+on everything the NAS sends for that turn. Binary frames carry it in a small
+header. Without it, audio from a cancelled turn that is already in flight arrives
+after the `cancel` and gets played — the Pi must be able to drop stale frames.
 
 **Pi → NAS**
 
 | Message | Type | Meaning |
 |---|---|---|
-| audio chunk | binary | 16 kHz mono s16le, 20 ms frames, sent while the button is held / VAD is open |
-| `{"t":"utterance_start"}` | json | user began speaking |
-| `{"t":"utterance_end"}` | json | user stopped; transcribe and reply |
-| `{"t":"cancel"}` | json | barge-in — stop generating and stop speaking |
-| `{"t":"hello","client":"pi","caps":{...}}` | json | sent on connect; declares sample rates and display size |
+| `{"t":"hello","token":...,"caps":{...}}` | json | on connect: shared secret, capture rate, display size |
+| `{"t":"utterance_start","turn":n}` | json | user began speaking |
+| audio chunk | binary | turn id + 16 kHz mono s16le, 20 ms frames |
+| `{"t":"utterance_end","turn":n}` | json | user stopped; transcribe and reply |
+| `{"t":"cancel","turn":n}` | json | barge-in — stop generating, drop queued audio |
 
 **NAS → Pi**
 
 | Message | Type | Meaning |
 |---|---|---|
-| audio chunk | binary | 22.05 kHz mono s16le TTS output, streamed per sentence |
-| `{"t":"state","v":"listening\|thinking\|speaking\|idle\|error"}` | json | drives the face |
-| `{"t":"transcript","text":...,"final":bool}` | json | optional, for debugging and for showing on the display |
-| `{"t":"speech_end"}` | json | all audio for this turn has been sent |
+| `{"t":"state","v":...}` | json | `idle`, `listening`, `thinking`, `speaking`, `error` — drives the face |
+| `{"t":"speech_start","turn":n,"rate":24000}` | json | audio for this turn follows, at this sample rate |
+| audio chunk | binary | turn id + mono s16le TTS output, streamed per sentence |
+| `{"t":"speech_end","turn":n}` | json | all audio for this turn has been sent |
+| `{"t":"transcript","turn":n,"text":...}` | json | optional, for debugging and for the display |
+
+The sample rate travels in `speech_start` rather than being fixed, because it
+depends on the TTS engine — Piper voices are 22.05 kHz, Kokoro is 24 kHz — and
+that choice is still open.
+
+`disconnected` is not a protocol state. The Pi infers it from a dead socket,
+using WebSocket ping/pong so a silently vanished NAS is noticed in seconds,
+not at the next TCP timeout.
+
+The face shows `thinking` until the first audio frame arrives, not until the
+first token is generated. A face that says "speaking" for a second and a half
+of silence looks broken.
 
 Barge-in matters more than it sounds. If PATCH is three sentences into a reply
 and you start talking, the Pi sends `cancel`, the NAS aborts the generation, and
@@ -67,58 +87,219 @@ the queued audio is dropped. Without it, talking over PATCH feels broken.
 
 ## Containers
 
-| Service | Image / base | Job | Notes |
+| Service | Image / base | Job | Exposed |
 |---|---|---|---|
-| `llama` | `ghcr.io/ggml-org/llama.cpp:server` | OpenAI-compatible completion endpoint | plain CPU build, pinned to a build tag; one model, always warm, `--parallel 1`, threads below core count |
-| `stt` | faster-whisper (CTranslate2) | audio → text | int8 `base.en`, upgrade to `small.en` if accuracy demands; CTranslate2 beats whisper.cpp on x86 |
-| `tts` | Piper | text → audio, one sentence at a time | `en_US-lessac-medium`; ~20× real time on N100 |
-| `patch-core` | Python 3.12 slim | the conversation itself | the only service that holds state |
+| `patch-core` | Python 3.12 slim | the conversation, memory, TTS (probably), background jobs | **yes** — the one LAN port |
+| `llama` | `ghcr.io/ggml-org/llama.cpp:server`, pinned build tag | completions | no — internal network only |
+| `stt` | Moonshine v2 or faster-whisper, decided in Phase 1 | audio → text | no — internal network only |
 
-Separate containers rather than one, because each has a different runtime and
-you will want to swap the model, the voice, or the recogniser independently.
-Traffic between them stays on the Docker bridge, so the extra hop is free.
+**Only `patch-core` publishes a port.** The Phase 0 compose file exposes 8080
+because it is a benchmark and there is no `patch-core` yet. In the real stack,
+`llama` and `stt` live on the Compose network and nothing else on the LAN can
+reach them. This also takes care of llama-server's warning about open CORS and
+no API key.
 
-One caveat to settle in Phase 1: the widely-used Piper containers speak the
-Wyoming protocol rather than plain HTTP, so `tts` either means teaching
-`patch-core` a second protocol or wrapping Piper ourselves. Since Piper is a
-small binary plus a voice file, the third option is probably best — build it into
-the `patch-core` image and call it in-process. That removes a service, a
-protocol, and a network hop from the most latency-sensitive step in the turn.
-The heavier faster-whisper stack stays its own container regardless.
+**TTS probably lives inside `patch-core`.** The widely-used Piper containers
+speak the Wyoming protocol rather than plain HTTP, and Piper is a small binary
+plus a voice file anyway. Calling it in-process removes a service, a protocol,
+and a network hop from the most latency-sensitive step in the turn. Kokoro is a
+heavier Python dependency but the same argument holds. STT stays a separate
+container either way, because its runtime is heavy and it gets swapped
+independently.
 
-Bind-mount two host directories from NVMe: `/models` (read-only) and `/data`
-(the SQLite database and logs). Both then survive container rebuilds and get
-picked up by the NAS's own backup and snapshot tooling.
+## Where the time goes
 
-## Anatomy of a turn
+Measured on the DXP2800 on 2026-09-23 with Gemma 4 E2B Q4_0, `--threads 3`,
+`--threads-batch 4`. These are sustained numbers: medians of 5 runs, after the
+N100's short boost has worn off. Method and raw data are in
+[model-candidates.md](model-candidates.md#tuning-once-a-model-is-chosen).
 
-The numbers are targets to measure against, not promises.
+| | measured |
+|---|---|
+| Prompt evaluation, 60–550 tokens | **27–32 tok/s** (~37 ms per token) |
+| Prompt evaluation, ~1300 tokens | 25.5 tok/s |
+| Generation, short context | 9.4 tok/s (11–12.5 for the first run or two, while boosting) |
+| Generation, ~550 tokens of context | 8.4 tok/s |
+| Generation, ~1300 tokens of context | 7.9 tok/s |
+| Model load, cold | ~28 s |
+
+The generation number is fine. **The prompt-eval number is the problem**, and
+it dictates the design of everything that touches the prompt.
+
+At ~27 tok/s, every 100 tokens of *uncached* prompt costs nearly 4 seconds. A
+546-token prompt evaluated from scratch took 20 seconds before the first token,
+and a 1300-token one took 50. That is Pi-grade latency, on a machine that
+generates four times faster.
+
+Both hopes for a better rate have now been tested. Larger prompts do not run
+faster per token; they run slightly slower. `--threads-batch 4` gave +17%, not
+the +33% perfect scaling would. The design has to work at ~27 tok/s.
+
+### Anatomy of a turn
 
 ```
-  t=0.0   button pressed          Pi: state → listening, start streaming audio
-  0.0–2.5 user speaks             NAS: whisper transcribes incrementally
-  2.5     button released         Pi sends utterance_end
-  2.6     transcript final        ~100 ms tail, most of it already done
-  2.6     retrieval               SQLite FTS5: facts + top-3 episodes, ~5 ms
-  2.7     prompt eval             ~600 tokens at ~80 tok/s ≈ 750 ms
-  3.5     first token             NAS: state → speaking
-  3.5–4.0 first sentence forms    ~15 tokens at ~9 tok/s
-  4.0     Piper synthesises       ~60 ms for a short sentence
-  4.1     FIRST AUDIO OUT OF SPEAKER
-  4.1+    rest streams behind it, sentence by sentence
+  t=0.0   button pressed          Pi: state → listening, audio starts streaming
+  0.0–2.5 user speaks             NAS buffers audio (or transcribes as it arrives,
+                                  if the chosen STT model supports streaming)
+  2.5     button released         Pi sends utterance_end; state → thinking
+  2.5–2.8 STT finishes            ~0.3 s for a short clip — unmeasured, Phase 1
+  2.8     retrieval               SQLite FTS5, a few ms — usually skipped entirely
+  2.8–3.7 prompt eval             ONLY the uncached tail: the new user message and
+                                  its chat-template wrapping, ~25 tokens ≈ 0.9 s
+  3.7–5.3 first sentence          ~15 tokens at ~9.5 tok/s ≈ 1.6 s
+  5.3     TTS, first chunk        Piper ~40 ms; Kokoro to be measured
+  5.4     FIRST AUDIO             state → speaking
 ```
 
-**Time to first audio ≈ 1.5 s after the user stops talking.** On the Pi that
-same turn was 20–40 s. This is the whole point of the rebuild, and it is the
-number every phase gets judged against.
+**Time to first audio ≈ 2.9 s after the user stops talking.** That's still a
+different world from the Pi's 20–40 s. But the margin is thin, and it's spent
+almost entirely on prompt tokens. Each extra 25 uncached tokens adds a second.
+
+## Designing for the prompt cache
+
+`llama-server` reuses the longest common prefix between a new prompt and what
+the slot already has in its KV cache — visible in the logs as `selected slot by
+LCP similarity`. Tokens in that prefix cost nothing. Everything after the first
+changed token is re-evaluated at ~37 ms each. Every rule below follows from that.
+
+### 1. Order the prompt by volatility
+
+```
+  system prompt + persona      never changes
+  core facts about the user    changes only at compaction (below)
+  conversation summary         changes only at compaction
+  recent turns                 append-only — cache-friendly by nature
+  [retrieved episodes]         only on turns that need them, tiny budget
+  new user message             always new, always paid for
+```
+
+**Core facts are included wholesale, not retrieved per turn.** Per-turn
+relevance ranking returns a different set of facts for each message. That
+changes tokens near the top of the prompt and throws away the cache for
+everything below them. A capped set of the most important facts (a dozen or so
+short lines) belongs in the stable block. They get rewritten only when facts
+change, and then only during idle time (see rule 4).
+
+**Episodes are retrieved only when the turn asks for them.** V0 already
+classified turns by memory cues ("remember", "what did I say", "last time")
+before retrieving anything. Keep that. Most turns then add zero volatile tokens,
+and the ones that do pay for a tight block — a few dozen tokens, not a few
+hundred. It sits at the tail, so it never invalidates the history above it.
+
+### 2. Compact history in large steps, never one turn at a time
+
+The context window is finite, so old turns must eventually leave the prompt. The
+naive way drops the oldest turn every time a new one is added. That's the worst
+possible pattern for the cache, because it changes the prompt right after the
+stable block on every single turn. The entire history is then re-evaluated every
+turn.
+
+Instead, let history grow to a threshold, then compact once. Summarise the older
+half into the summary block, drop those turns, and keep the recent ones. That
+invalidates the cache once per compaction, not once per turn. The threshold also
+bounds the context, and that matters for more than prompt eval: generation fell
+from 11.3 to 8.7 tok/s by ~900 tokens of context. Aim to keep the working prompt
+within roughly 1,500 tokens.
+
+### 3. Background work must not evict the conversation
+
+With `--parallel 1` there is one slot and one KV cache. The background
+distillation call — summary plus fact extraction, several hundred tokens —
+overwrites it. The next user turn then re-evaluates the entire conversation
+prompt from scratch: 20+ seconds, right when someone is waiting.
+
+So the server runs **two slots**. Foreground turns are pinned to slot 0 and
+background jobs to slot 1, using the `id_slot` request field:
+
+```
+--parallel 2 --ctx-size 8192        # two slots of 4096 each
+--cache-type-k q8_0 --cache-type-v q8_0   # halves the KV memory that costs
+```
+
+V0 insisted on `--parallel 1` because concurrent requests halved throughput on
+the Pi. The idle gate already prevents concurrency. What a second slot changes
+is where the KV cache lives, not how many requests run at once.
+
+Background jobs must also be **preemptible**. The idle gate stops a job from
+*starting* while a turn is active. But a distillation that starts during a pause
+takes 20–30 seconds at these speeds, and the user will often speak before it
+finishes. On `utterance_start`, `patch-core` aborts any running background
+request (closing the streaming connection stops it server-side) and retries it
+at the next idle.
+
+### 4. Idle time is for warming the cache
+
+Compaction, fact updates, and the first turn after a restart all change the
+stable part of the prompt. So none of them may be paid for on a user's turn.
+After any such change, `patch-core` immediately sends the new prompt prefix to
+slot 0 with no generation (`n_predict: 0`). Slot 0 then already holds it when the
+user next speaks. After a NAS reboot, the same warm-up runs as soon as `llama`
+passes its health check.
+
+The goal is that **a user turn only ever pays for the user's own message.**
+
+### 5. Measure it on every turn
+
+The streaming response's `timings` object reports how many prompt tokens were
+actually evaluated (`prompt_n`) as opposed to served from the cache. Log it on
+every turn next to `first_audio_ms`. If `prompt_n` creeps above ~50 on ordinary
+turns, something is breaking the prefix, and it shows up there before anyone
+feels it.
+
+One known way to break the prefix silently is the chat template. Some templates
+rewrite earlier turns when rendering. Qwen's, for example, strips reasoning
+blocks from past assistant messages. That changes tokens the cache already
+holds. If `prompt_n` stays high for no visible reason, `patch-core` renders the
+prompt itself and calls the raw `/completion` endpoint instead. That gives
+byte-exact control of the prefix.
+
+## CPU and memory
+
+**Four cores, shared by everything.** The pipeline is mostly sequential: STT
+while the user speaks, prompt eval after, then generation. The exception is the
+part that makes PATCH feel alive: TTS synthesises sentence one while the model is
+still generating sentence two. So TTS and generation compete for the same cores
+and the same memory bandwidth. The split that fits:
+
+- `llama`: `--threads-batch 4` for prompt eval, because nothing else runs then
+  and it is compute-bound. `--threads 3` for generation, which leaves a core for
+  TTS and gives up little, since generation is bandwidth-bound anyway. The
+  container may use all four cores (`cpuset: "0-3"`).
+- TTS inside `patch-core` effectively gets the fourth core during generation.
+  The TTS comparison has to be measured *while the LLM is generating*. Kokoro's
+  own latency is only half its cost; the other half is how much it slows
+  generation.
+
+**Memory is unmeasured.** 8 GB total, UGOS takes 2–3 GB, and there is one
+SODIMM slot — single-channel always, so a bigger stick adds capacity but never
+speed. Record `docker stats` for the whole stack once it exists. The two-slot KV
+cache, STT model, TTS voice, and Python processes all add up, and the 6 GB
+`mem_limit` on `llama` is a ceiling, not a reservation.
+
+## Storage
+
+The 28-second cold load of a ~3 GB model is slow enough to check where
+`/volume1` physically lives. It is consistent with spinning disks, or with
+llama.cpp repacking weights at load time — find out which. It matters because:
+
+- If the model's pages are ever evicted and have to come back from a disk that
+  has spun down, a user turn waits for the disk to spin up. `--mlock` keeps the
+  weights resident and prevents that.
+- The SQLite database does small synchronous writes on every turn. On an NVMe
+  pool that is invisible. On sleeping HDDs it can add a spin-up to a turn.
+
+If the NVMe slots are configured as a cache rather than a storage pool, consider
+giving PATCH a small NVMe volume of its own for models and the database.
 
 ## Failure behaviour
 
 | Failure | Behaviour |
 |---|---|
-| NAS off, container down, LAN drop | Pi shows a distinct "disconnected" face, retries with backoff, never blocks |
-| Model still loading after NAS boot | `patch-core` reports `error` state until `llama` health check passes |
+| NAS off, container down, LAN drop | ping/pong notices within seconds; Pi shows the disconnected face and reconnects with backoff, never blocks |
+| Model still loading after NAS boot | `patch-core` reports `error` until `llama` is healthy, then warms slot 0 before accepting turns |
+| Audio arrives for a cancelled turn | dropped on the Pi by turn id |
 | STT returns empty | PATCH says nothing and returns to idle; no invented input |
+| Background job running when the user speaks | aborted, retried at the next idle |
 | Generation exceeds a time cap | truncate at a sentence boundary, speak what exists |
 | Pi loses power | stateless client, comes back and reconnects; no data lives on the Pi |
 
@@ -129,19 +310,22 @@ which means reflashing it is a non-event.
 
 ```
 docker/
-  compose.yml               the four services
+  compose.phase0.yml        benchmark: llama alone, port exposed
+  compose.yml               the real stack: patch-core, llama, stt
   patch-core/Dockerfile
-  models/README.md          which GGUF/whisper/piper files to fetch, and how
+  models/README.md          which model files to fetch, and how
 core/                       the NAS application (Python)
-  server.py                 websocket server, connection lifecycle
+  server.py                 websocket server, connection lifecycle, auth
   session.py                one connected client, its state machine
-  turn.py                   the turn: retrieve → prompt → stream → speak
+  turn.py                   the turn: transcribe → prompt → stream → speak
+  prompt.py                 volatility-ordered prompt assembly, compaction
   streaming.py              token → sentence assembler
+  background.py             idle gate, preemptible jobs, cache warming
   memory/                   SQLite store, FTS5 retrieval, distillation
-  services/                 thin clients for llama / stt / tts
+  services/                 clients for llama and stt; TTS engine
   config.py
 pi/                         the thin client (Python)
-  client.py                 websocket, audio in, audio out
+  client.py                 websocket, audio in, audio out, stale-frame drop
   display.py                the face
   install.sh                everything a fresh Pi OS Lite image needs
 docs/
@@ -150,11 +334,14 @@ tests/
 
 ## Deliberately deferred
 
-- **Camera.** The N100 can run a multimodal model, but vision belongs after the
-  voice loop is solid.
-- **Wake word.** Push-to-talk first. Wake-word detection eventually runs on the
-  NAS with the Pi as an always-open microphone — the Pi should not be doing that
-  work either.
+- **Camera.** The N100 can run a multimodal model, but an image costs hundreds
+  of prompt tokens, which is ten or more seconds at the measured prompt-eval
+  rate. Vision comes after the voice loop is solid, and only as an explicit,
+  slow action.
+- **Hands-free listening.** Push-to-talk first. Open-mic listening has a problem
+  push-to-talk hides: the mic hears PATCH's own voice from the speaker, so
+  barge-in would trigger on PATCH talking over itself. A USB mic plus a separate
+  speaker has no hardware echo cancellation. Phase 6 has to solve that first.
 - **Multiple clients.** The protocol assumes one Pi. Nothing in it prevents a
   second, but no effort goes into that until one works.
 - **Cloud escalation.** Designed around, never depended on.

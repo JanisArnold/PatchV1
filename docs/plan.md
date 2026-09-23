@@ -8,9 +8,10 @@ why it comes before a single line of application code.
 
 ## Phase 0 — Prove the NAS can do this (go / no-go)
 
-**Half a day. Do not skip it and do not write app code first.** Every number in
-these documents is an estimate from N100 specifications. Replace them with
-measurements before committing to the architecture.
+**Half a day. Do not skip it and do not write app code first.** The LLM numbers
+have now been measured (see the result below). STT, TTS, memory use, and prompt
+eval at a realistic size are still estimates. Replace them with measurements
+before relying on them.
 
 1. Get a shell. UGOS Pro is Debian 12 underneath, but the terminal is off by
    default — sign in as an administrator, then **Control Panel → Terminal →
@@ -19,10 +20,12 @@ measurements before committing to the architecture.
    `docker compose` respond (expect to need `sudo`).
 
    You do not strictly *need* SSH — see "getting the image without a shell" below
-   — but Phase 0 is a measurement phase, and `llama-bench`, `free -h`, container
+   — but Phase 0 is a measurement phase, and `docker stats`, `free -h`, container
    logs, and temperature readings are all far easier with a shell than without.
 2. Copy one GGUF onto NVMe — start with the model V0 already used, so behaviour
-   is a known quantity.
+   is a known quantity and the only variable is the hardware. Then benchmark
+   Qwen3.5-4B Q4_K_M against it as the main challenger. See
+   [model-candidates.md](model-candidates.md) for the shortlist and why.
 3. Run the server in a container by hand, no compose file yet. The image is
    `ghcr.io/ggml-org/llama.cpp:server` — the plain CPU build, not `full` (adds
    conversion tools you will never use) and not `light` (CLI only). Skip the
@@ -85,23 +88,50 @@ measurements before committing to the architecture.
      `docker save -o llama-server.tar ghcr.io/ggml-org/llama.cpp:server`, copy the
      tar to a NAS share, and import it from the Images tab. Clumsy, but it works
      with no registry access whatsoever.
-4. Run `llama-bench` against the model. Record prompt-eval tok/s and generation
-   tok/s.
-5. Send a realistic ~600-token prompt and time it end to end.
+4. Send requests and read the `print_timing` lines in the container log — they
+   report prompt-eval and generation tok/s per request. That is a better
+   benchmark than `llama-bench` for this purpose (which is not in the `:server`
+   image anyway), because it is the real request path at the real context size.
+5. Send a realistic ~600-token prompt, then the same prompt plus one short
+   message, and record both. The first is the cold cost; the second is what a
+   normal turn costs when the cache hits.
 6. Watch RAM headroom with UGOS running, and watch fan noise and package
    temperature under a sustained minute of generation.
 
 **Acceptance:** at least 6 tok/s generation and 40 tok/s prompt eval on a 2–4B q4
 model, with at least 1.5 GB of RAM still free.
 
-**If it fails:** stop and reconsider before building anything. Options in order
-of preference — upgrade to 16 GB RAM; drop to a smaller model; test the iGPU via
-a Vulkan build of llama.cpp; or accept that the NAS is not the right brain and
-price a used mini PC.
+**Result, 2026-09-07 (Gemma 4 E2B Q4_0, threads 3):** generation 11.3 tok/s —
+passes. Prompt eval 24–27 tok/s — **misses the target**. Not a stop, because
+prompt caching means most turns evaluate only a short tail, but it converts a
+scheduling assumption into a design constraint: `patch-core` must be built
+around the prompt cache. See
+[architecture.md](architecture.md#designing-for-the-prompt-cache).
 
-**If the fans are loud:** cap threads at 3 and pin with `--cpuset-cpus`. A
-companion that makes the NAS audible from the next room is a companion nobody
-turns on.
+**Retest, 2026-09-23 (`docker/bench/bench.py`, sustained clocks):** with
+`--threads-batch 4`, prompt eval is 27.2 tok/s at 546 tokens, up 17%. Larger
+prompts are not faster per token. Generation is 9.4 tok/s at short context. The
+11.3 above was a boost-clock reading. Both still pass or miss as before. Details
+in [model-candidates.md](model-candidates.md#tuning-once-a-model-is-chosen).
+
+Still to do: prove the cache hit (step 5), record RAM headroom with
+`docker stats` and `free -h`, find out why one long-prompt run ended in a
+connection reset, and benchmark Qwen3.5 against the Gemma baseline.
+
+**If it fails:** stop and reconsider before building anything. Options in order
+of preference — drop to a smaller model (Qwen3.5 2B); try a smaller quant, since
+generation is bandwidth-bound and fewer bytes per token means more tokens per
+second; test the iGPU via a Vulkan build; or accept that the NAS is not the right
+brain and price a used mini PC.
+
+**More RAM will not help speed.** The DXP2800 has a single SODIMM slot, so it
+runs single-channel no matter what is in it. A 16 GB stick buys headroom for the
+rest of the stack and nothing else — generation speed is capped by the memory
+bandwidth of one DDR5-4800 channel, and that number does not move.
+
+**If the fans are loud:** keep generation at `--threads 3`. Prompt eval can
+still use all four cores, because it runs in short bursts. A companion that
+makes the NAS audible from the next room is a companion nobody turns on.
 
 **The iGPU, if the CPU numbers disappoint.** The N100's UHD graphics can run the
 model via `:server-vulkan` or `:server-intel` (SYCL), but temper expectations:
@@ -116,24 +146,35 @@ runtime that `-intel` drags in.
 
 ## Phase 1 — The inference stack
 
-Three containers, each independently testable with `curl`. No PATCH logic yet.
+Two services, each independently testable with `curl`, plus a TTS decision. No
+PATCH logic yet.
 
 1. `docker/compose.yml` — the Phase 0 file grown up: `llama` plus `stt`, health
    checks, restart policies, and bind mounts under `/volume1/docker/patch`.
-2. `llama` — always warm, `--parallel 1`, `--ctx-size 4096`, threads capped.
-3. `stt` — faster-whisper, `base.en` int8, HTTP endpoint taking a WAV.
-4. Piper: decide between a Wyoming container and building it into `patch-core`.
-   The latter is likely — see the caveat in
-   [architecture.md](architecture.md#containers) — in which case there is no
-   `tts` service and this step is a Phase 2 concern instead. Either way, prove
-   Piper synthesises acceptable audio on the N100 now, before it is wired into
+2. `llama` — always warm, `--mlock`, two slots (`--parallel 2 --ctx-size 8192`),
+   q8_0 KV cache, `--threads 3 --threads-batch 4`. The reasoning for each flag
+   is in [architecture.md](architecture.md#designing-for-the-prompt-cache).
+3. `stt` — settle the recogniser first. Whisper pads every clip to a 30-second
+   window, which is the wrong shape for 1–4 second push-to-talk utterances, so
+   test Moonshine v2 against faster-whisper `base.en` on a **short** clip before
+   committing. See [model-candidates.md](model-candidates.md).
+4. Piper vs Kokoro-82M on time-to-first-chunk. The V0 choice of Piper was a Pi 4
+   compromise and deserves rechecking on the N100. Run the comparison **while
+   `llama` is generating**: TTS runs concurrently with generation in the real
+   pipeline, so how much each engine slows generation counts as much as its own
+   latency. The winner most likely runs in-process inside `patch-core` (see
+   [architecture.md](architecture.md#containers)), so there is no `tts` service.
+   Prove it produces acceptable audio on the N100 now, before it is wired into
    anything.
-5. `docker/models/README.md` recording exactly which files were downloaded and
+5. Decide whether PATCH ever needs to understand a language other than English.
+   The `.en` Whisper models and Moonshine are English-first, and that decision
+   gets expensive to reverse once the pipeline is built around it.
+6. `docker/models/README.md` recording exactly which files were downloaded and
    from where, so this is reproducible after a disk failure.
 
 **Acceptance:** completion and transcription both reachable with a `curl`
-one-liner, Piper produces a playable file, and the stack survives a NAS reboot
-and comes back on its own.
+one-liner, the chosen TTS produces a playable file, and the stack survives a NAS
+reboot and comes back on its own.
 
 **Measure:** transcription time for a 3 s clip (target under 400 ms), synthesis
 time for a 12-word sentence (target under 150 ms).
@@ -152,38 +193,60 @@ protocol against a laptop client first means the Pi never blocks progress.
 3. Port the sentence assembler from V0 (`main:patch/streaming.py`) — it is small
    and it was already correct.
 4. Cancellation: a `cancel` message aborts the llama request, drops queued
-   sentences, and returns to idle within ~200 ms.
-5. Structured per-turn logging: one JSONL line with `stt_ms`, `retrieval_ms`,
-   `prompt_eval_ms`, `first_token_ms`, `first_audio_ms`, `total_ms`, and token
-   counts. `first_audio_ms` is the headline number.
-6. A `tools/devclient.py` that uses the laptop microphone and speakers and speaks
+   sentences, and returns to idle within ~200 ms. Turn ids on every message so
+   the client can drop audio that was already in flight.
+5. Prompt assembly ordered by volatility, and `llama` on two slots with
+   foreground turns pinned to slot 0 — from the first version, not retrofitted.
+   Both are cheap now and painful later; see
+   [architecture.md](architecture.md#designing-for-the-prompt-cache).
+6. Structured per-turn logging: one JSONL line with `stt_ms`, `prompt_n` (prompt
+   tokens actually evaluated, from the response's `timings`), `prompt_eval_ms`,
+   `first_token_ms`, `first_audio_ms`, `total_ms`, and token counts.
+   `first_audio_ms` is the headline number; `prompt_n` is the early warning.
+7. A `tools/devclient.py` that uses the laptop microphone and speakers and speaks
    the same protocol the Pi will.
+8. Only `patch-core`'s port is published. `llama` and `stt` stop exposing theirs.
 
 **Acceptance:** hold a five-turn spoken conversation from the laptop. Median
-`first_audio_ms` under 2500 ms. Barge-in works. Killing the `llama` container
-mid-turn produces an `error` state, not a hang.
+`first_audio_ms` under 3000 ms (the budget works out to ~2.8 s), and `prompt_n`
+under ~50 on every turn after the first. Barge-in works. Killing the `llama`
+container mid-turn produces an `error` state, not a hang.
 
 ---
 
 ## Phase 3 — Memory
 
 V0's memory design was the strongest part of it, and the reasoning behind it is
-documented on `main`. Rebuild it rather than copy it, because the constraints
-that shaped some of its compromises are gone.
+documented on `main`. Rebuild it rather than copy it. The storage side carries
+over almost unchanged. How memory gets *into the prompt* has to change, because
+V0 never had a prompt cache to protect.
 
-1. SQLite (WAL) on the NVMe bind mount: sessions, turns, summaries, episodes,
+1. SQLite (WAL) on the `/data` bind mount: sessions, turns, summaries, episodes,
    facts. FTS5 virtual tables with triggers; BM25 ranking in SQL, not Python.
-2. Retrieval per turn: top facts, top-3 episodes, recent turns. Now that prompt
-   evaluation is roughly 15x faster, the aggressive V0 clipping can be relaxed —
-   but relax it *while watching* `prompt_eval_ms`, not on faith.
-3. Distillation: one background model call every N turns producing a summary and
-   `FACT: subject | predicate | value` lines. Gated to idle, exactly as in V0 —
-   with `--parallel 1` the model is still a single shared resource.
-4. Introspection over the socket for debugging what was retrieved and why.
+2. **Core facts go into the stable block wholesale**: a capped set of the most
+   important ones, not a per-turn top-k. Per-turn fact retrieval reshuffles tokens
+   near the top of the prompt and discards the cache below them.
+3. **Episodes are retrieved only when the turn asks for them**, using V0's
+   memory-cue classifier. They sit at the tail of the prompt with a budget of a
+   few dozen tokens. Keep V0's aggressive clipping: 41 ms per prompt token is
+   cheaper than the Pi's 175, not cheap.
+4. **History compaction in large steps.** Let recent turns grow to a threshold
+   (~1,500 tokens of working prompt), then summarise the older half into the
+   summary block in one go. Never drop one old turn per new turn — that
+   invalidates the cache on every turn.
+5. Distillation (summary plus `FACT: subject | predicate | value` lines) and
+   compaction run as background jobs on slot 1. They are idle-gated as in V0,
+   and also **preemptible**: aborted on `utterance_start`, retried at the next
+   idle.
+6. **Cache warming.** After anything rewrites the stable block, send the new
+   prefix to slot 0 with `n_predict: 0` during idle. The user's next turn should
+   pay only for the user's own message.
+7. Introspection over the socket for debugging what was retrieved and why.
 
 **Acceptance:** tell PATCH three facts across separate sessions, restart every
 container, and have it recall them. `first_audio_ms` must not regress by more
-than 200 ms versus Phase 2.
+than 200 ms versus Phase 2. That includes the turn right after a distillation
+or compaction, which is the turn that would expose a missing cache warm.
 
 ---
 
@@ -247,16 +310,25 @@ eats a core. Cap it at 30 fps; the face does not need more.
 
 Only after push-to-talk has been genuinely comfortable for a while.
 
-1. VAD gate on the Pi (webrtcvad or silero-onnx, both cheap enough) so silence is
+1. **Echo first.** With push-to-talk, the mic is only live while the button is
+   held. With an open mic it hears PATCH's own voice from the speaker, and
+   barge-in fires on PATCH talking over itself. A USB mic plus a separate speaker
+   has no hardware echo cancellation, so choose one before anything else. Either
+   software AEC using the known playback signal as the reference (WebRTC's AEC
+   or speexdsp, feasible on the Pi), or a speakerphone-style USB device with AEC
+   built in. The fallback is to mute the mic during playback, which works but
+   gives up barge-in.
+2. VAD gate on the Pi (webrtcvad or silero-onnx, both cheap enough) so silence is
    not streamed constantly.
-2. Then wake word: the Pi streams continuously and openWakeWord runs on the NAS.
-   16 kHz mono is 256 kbit/s — nothing on a LAN — and it keeps the Pi dumb, which
-   is the whole design.
-3. An unmistakable mute control. An always-listening microphone in a home needs
+3. Wake word on the NAS (openWakeWord), running on the VAD-gated audio with a
+   short pre-roll so the start of the wake word is not clipped. The Pi stays
+   dumb, which is the whole design.
+4. An unmistakable mute control. An always-listening microphone in a home needs
    an off switch that is physical and obvious.
 
-**Acceptance:** the wake word fires reliably from a few metres, false positives
-are rare enough not to be annoying, and muting is instant and visible on the face.
+**Acceptance:** the wake word fires reliably from a few metres, PATCH does not
+interrupt itself when it speaks, false positives are rare enough not to be
+annoying, and muting is instant and visible on the face.
 
 ---
 
@@ -269,8 +341,10 @@ are rare enough not to be annoying, and muting is instant and visible on the fac
 4. Back up `/data` — the memory database is the only irreplaceable thing in the
    project.
 5. Only now: revisit reasoning tokens for hard questions, longer context, and the
-   camera. They are affordable on the N100, but they are all regressions to
-   `first_audio_ms` and must be opt-in per turn.
+   camera. None of them is cheap at the measured speeds. A few hundred reasoning
+   tokens is 30+ seconds of generation, and an image is hundreds of prompt
+   tokens. They can only exist as explicit, opt-in, visibly slow actions, never
+   on a normal turn.
 
 ---
 
@@ -278,18 +352,29 @@ are rare enough not to be annoying, and muting is instant and visible on the fac
 
 | Question | Blocks | When |
 |---|---|---|
-| What resolution does the HDMI board actually report? | Phase 5 config.txt | Phase 5; interface itself is settled — HDMI |
-| Ethernet or Wi-Fi to the Pi? | latency stability | Phase 4 |
-| 8 GB, or upgrade to 16 GB? | model size and stack comfort | decide on Phase 0's numbers |
-| Which model, given real measured speed? | everything downstream | Phase 0 |
+| Which model, given real measured speed? | everything downstream | Phase 0 — Gemma baseline done, Qwen3.5 still to test |
+| English only, or other languages too? | STT and TTS model choice | Phase 1, before choosing |
+| Is `/volume1` on HDD or NVMe? | cold start, spin-up stalls, `--mlock` | Phase 0 — the 28 s load is a hint |
+| 8 GB, or a 16 GB stick? | capacity only — never speed, single channel | after `docker stats` on the full stack |
 | Is the NAS somewhere fan noise matters? | thread caps | Phase 0 |
+| Ethernet or Wi-Fi to the Pi? | latency stability | Phase 4 |
+| Which echo-cancellation approach? | hands-free listening | before Phase 6 |
+| What resolution does the HDMI board actually report? | Phase 5 config.txt | Phase 5 |
 
 ## Risks, honestly
 
-- **The N100 underdelivers.** Estimates here come from specifications, not from
-  your box. Phase 0 exists precisely to find this out cheaply.
-- **8 GB is tight.** UGOS takes 2–3 GB before PATCH starts, and the stack wants
-  about 4.5 GB. It should fit; a 16 GB SODIMM removes the question entirely.
+- **The N100 underdelivers — partly realised.** Generation beat the estimate;
+  prompt eval came in at a quarter of it. The design now depends on the prompt
+  cache working. If something defeats it (a chat template, a retrieval
+  shortcut, a background job evicting the slot), latency degrades to ~4 s per
+  100 tokens with no gradual warning. That is why `prompt_n` is logged on
+  every turn.
+- **The cache discipline is the complex part of `patch-core`.** Slot pinning,
+  preemption, compaction, and warming are each simple, but together they are
+  the part most likely to hide bugs. They deserve tests from the start.
+- **8 GB is tight.** UGOS takes 2–3 GB before PATCH starts, and a second KV slot
+  adds to the stack's share. A 16 GB SODIMM buys capacity (never speed) if
+  `docker stats` shows it is needed.
 - **The NAS becomes a single point of failure.** It is also already the single
   point of failure for the household's files, so this is a known and accepted
   trade.
