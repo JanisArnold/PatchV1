@@ -40,6 +40,27 @@ faster than downloading it again:
 scp admin@<pi-ip>:~/models/gemma-4-E2B_q4_0-it.gguf .
 ```
 
+## LLM challengers — Qwen3.5 4B and 2B, Q4_K_M
+
+The Phase 0 comparison against Gemma. Both repos are open, so no login is needed.
+
+- Repos: `unsloth/Qwen3.5-4B-GGUF`, `unsloth/Qwen3.5-2B-GGUF`
+- Files: `Qwen3.5-4B-Q4_K_M.gguf`, `Qwen3.5-2B-Q4_K_M.gguf`
+- Skip the `mmproj-*.gguf` files. They are the vision encoder, not needed for text.
+
+```bash
+hf download unsloth/Qwen3.5-4B-GGUF Qwen3.5-4B-Q4_K_M.gguf --local-dir .
+hf download unsloth/Qwen3.5-2B-GGUF Qwen3.5-2B-Q4_K_M.gguf --local-dir .
+```
+
+Or download them in a browser from the repos' "Files" tab.
+
+**Expect the cache to behave differently.** Qwen3.5 is a hybrid: 24 of its 32
+layers use linear attention, which keeps a running state instead of a per-token
+cache. A running state cannot be rolled back, so `bench.py --rewind` may show
+full re-evaluation where Gemma with `--swa-full` reused everything. `--swa-full`
+does nothing for these layers. Appending (the `--cache` test) should still work.
+
 ## Later additions
 
 - **STT** — Moonshine v2 or faster-whisper `base.en` int8, decided in Phase 1.

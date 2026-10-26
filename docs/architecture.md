@@ -195,8 +195,8 @@ With `--swa-full`, every rewind, down to token 300, cost only the new tokens.
 So the server runs with `--swa-full`. The prompt layout above, including an
 episode block that is present on one turn and gone on the next, is then safe.
 Any other model must pass the same test (`bench.py --rewind`) before it
-replaces Gemma, because hybrid and recurrent architectures may not be able to
-rewind at all.
+replaces Gemma. Qwen3.5 in particular is a hybrid whose linear-attention
+layers keep a running state that cannot be rolled back.
 
 ### 2. Compact history in large steps, never one turn at a time
 

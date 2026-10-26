@@ -174,8 +174,13 @@ result. With `--swa-full`, every rewind costs only the new tokens, so the
 compose file now sets it. Its RAM cost is still to be checked with
 `docker stats`; it should be small at a 4096 context.
 
-Still to do: record the RAM cost of `--swa-full`, then benchmark Qwen3.5
-against the Gemma baseline, including the cache and rewind tests.
+Still to do: record the RAM cost of `--swa-full`, then benchmark Qwen3.5 4B
+and 2B against the Gemma baseline with all three tests (speed, `--cache`,
+`--rewind`). File names are in
+[docker/models/README.md](../docker/models/README.md). Qwen3.5 is a hybrid
+with mostly linear-attention layers, which cannot rewind. If the rewind test
+fails there, Qwen can only win on a prompt layout that strictly appends, and
+that costs more than speed or quality numbers alone would show.
 
 **If it fails:** stop and reconsider before building anything. Options in order
 of preference — drop to a smaller model (Qwen3.5 2B); try a smaller quant, since
