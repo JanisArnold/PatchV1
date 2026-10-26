@@ -186,15 +186,17 @@ before retrieving anything. Keep that. Most turns then add zero volatile tokens,
 and the ones that do pay for a tight block — a few dozen tokens, not a few
 hundred. It sits at the tail, so it never invalidates the history above it.
 
-**Caveat: the cache may only extend, never rewind.** In the Phase 0 cache test,
-a prompt that shared ~300 leading tokens with the cached conversation reused 29
-of them. The likely cause is Gemma's sliding-window attention. Past the window,
-the server cannot roll the cache back to an earlier position, so any change in
-the middle of the prompt costs the *whole* prompt, not just the part after it.
-If that holds, the episode block above is a trap. It is appended on turn N,
-then absent on turn N+1, which is a rewind. Keeping episodes as ordinary
-appended history, or testing `--swa-full`, are the two ways out. This is to be
-confirmed in Phase 0 before `patch-core` depends on either.
+**Rewinding needs `--swa-full`.** Gemma uses sliding-window attention, and by
+default the server keeps only a window's worth of those layers' cache. The
+Phase 0 rewind test (2026-10-26) showed what that means. A prompt that changed
+within ~260 tokens of the cached end reused everything before the change. A
+change at the midpoint re-evaluated the *whole* prompt, 657 tokens in 23.6 s.
+With `--swa-full`, every rewind, down to token 300, cost only the new tokens.
+So the server runs with `--swa-full`. The prompt layout above, including an
+episode block that is present on one turn and gone on the next, is then safe.
+Any other model must pass the same test (`bench.py --rewind`) before it
+replaces Gemma, because hybrid and recurrent architectures may not be able to
+rewind at all.
 
 ### 2. Compact history in large steps, never one turn at a time
 

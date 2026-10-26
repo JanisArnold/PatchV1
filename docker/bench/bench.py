@@ -15,6 +15,15 @@ to evaluate. Results go to results-cache.csv.
 
     python bench.py --host 192.168.1.50 --label tb4 --cache
 
+With --rewind it tests whether the cache can roll back. It primes the long
+prompt, then sends the same tokens cut off at some earlier point with a
+different ending, and compares how many tokens were evaluated against how many
+had to be. Run it once as configured and once with --swa-full added to the
+server, under different labels. Results go to results-rewind.csv.
+
+    python bench.py --host 192.168.1.50 --label tb4 --rewind
+    python bench.py --host 192.168.1.50 --label swafull --rewind
+
 Stdlib only. Run it from any machine on the LAN; the NAS needs no changes.
 """
 
@@ -35,6 +44,16 @@ FIELDS = ["time", "label", "prompt", "run", "prompt_n", "prompt_tps",
 CACHE_RESULTS = HERE / "results-cache.csv"
 CACHE_FIELDS = ["time", "label", "prompt", "turn", "prompt_n", "prompt_ms",
                 "predicted_n", "predicted_tps"]
+
+REWIND_RESULTS = HERE / "results-rewind.csv"
+REWIND_FIELDS = ["time", "label", "prompt", "total", "shared", "tail",
+                 "prompt_n", "expected", "prompt_ms", "verdict"]
+# Where the rewound prompt leaves the cached one, in tokens back from the end.
+# The small ones are a turn being re-sent; the large ones are a change to the
+# memories or summary higher up. "half" is the middle; "persona" keeps only
+# the first 300 tokens, about the persona and memories every prompt shares.
+REWIND_POINTS = [16, 64, 256, "half", "persona"]
+REWIND_TAIL = "\n\nUser: Different question. What day is it?\nPATCH:"
 
 # Short, generic follow-ups that fit the end of either conversation.
 FOLLOW_UPS = [
@@ -125,6 +144,77 @@ def cache_test(url, label, prompts):
           "template around it:\n~10-40 tokens. Hundreds means the prefix broke.")
 
 
+def tokenize(base, text, special):
+    return post(f"{base}/tokenize",
+                {"content": text, "add_special": special})["tokens"]
+
+
+def rewind_test(base, label, prompts):
+    """Prime a long prompt, then diverge from it at several earlier points."""
+    url = f"{base}/completion"
+    path = next(p for p in prompts if p.stem.startswith("3-"))
+    # Token arrays, not strings, so the shared prefix is exact to the token.
+    full = tokenize(base, path.read_text(encoding="utf-8"), True)
+    tail = tokenize(base, REWIND_TAIL, False)
+    n = len(full)
+
+    def send(tokens):
+        return post(url, {"prompt": tokens, "n_predict": 8,
+                          "cache_prompt": True, "temperature": 0,
+                          "seed": 1})["timings"]
+
+    new_file = not REWIND_RESULTS.exists()
+    with REWIND_RESULTS.open("a", newline="") as f:
+        out = csv.DictWriter(f, REWIND_FIELDS)
+        if new_file:
+            out.writeheader()
+
+        print(f"\n{path.stem}, {n} tokens")
+        print(f"  {'shared':>8}{'evaluated':>11}{'needed':>8}"
+              f"{'prompt eval':>13}   verdict")
+        for point in REWIND_POINTS:
+            if point == "half":
+                cut = n // 2
+            elif point == "persona":
+                cut = 300
+            else:
+                cut = n - point
+            # Re-prime every time: the previous rewind replaced the slot.
+            send(full)
+            t = send(full[:cut] + tail)
+            # Everything before the cut is already cached, so only the new
+            # tail has to be evaluated.
+            needed = len(tail)
+            # A little slack for tokens the server re-evaluates at the seam.
+            if t["prompt_n"] <= needed + 8:
+                verdict = "reused"
+            elif t["prompt_n"] >= cut + len(tail) - 8:
+                verdict = "FULL re-eval"
+            else:
+                verdict = "partial"
+            out.writerow({
+                "time": datetime.now().isoformat(timespec="seconds"),
+                "label": label,
+                "prompt": path.stem,
+                "total": n,
+                "shared": cut,
+                "tail": len(tail),
+                "prompt_n": t["prompt_n"],
+                "expected": needed,
+                "prompt_ms": round(t["prompt_ms"]),
+                "verdict": verdict,
+            })
+            f.flush()
+            print(f"  {cut:>8}{t['prompt_n']:>11}{needed:>8}"
+                  f"{t['prompt_ms'] / 1000:>12.1f}s   {verdict}", flush=True)
+
+    print(f"\nappended to {REWIND_RESULTS}")
+    print("'reused' everywhere means the cache can roll back and the prompt\n"
+          "layout is free. 'FULL' on the large rewinds means any change above\n"
+          "the tail costs the whole prompt. Check the server log for\n"
+          "'forcing full prompt re-processing' to confirm the cause.")
+
+
 def wait_healthy(base, limit=300):
     """Poll /health until the server answers, after a crash or restart."""
     deadline = time.time() + limit
@@ -149,6 +239,9 @@ def main():
     ap.add_argument("--n-predict", type=int, default=128)
     ap.add_argument("--cache", action="store_true",
                     help="run the prompt-cache test instead of the speed test")
+    ap.add_argument("--rewind", action="store_true",
+                    help="test whether the cache can roll back to an "
+                         "earlier point")
     args = ap.parse_args()
 
     base = f"http://{args.host}:{args.port}"
@@ -162,6 +255,9 @@ def main():
 
     if args.cache:
         cache_test(url, args.label, prompts)
+        return
+    if args.rewind:
+        rewind_test(base, args.label, prompts)
         return
 
     new_file = not RESULTS.exists()

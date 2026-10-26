@@ -55,6 +55,7 @@ services:
       --threads 3
       --threads-batch 4
       --cache-ram 1024
+      --swa-full
 
     # Threads are split by phase, because the two phases hit different limits:
     #
@@ -80,6 +81,13 @@ services:
     # once STT and TTS run beside it. The container ran at 1.7-2 GB during that
     # test. If the server refuses to start with "invalid argument", this build
     # predates the flag; remove the line.
+    #
+    # --swa-full keeps the full context for Gemma's sliding-window layers, so
+    # the cache can roll back to any earlier point. Without it, the rewind test
+    # on 2026-10-26 (bench.py --rewind, 1287-token prompt) reused the cache
+    # when the prompt changed up to ~260 tokens from its end, but a change at
+    # the midpoint re-evaluated everything (657 tokens, 23.6 s). With it, every
+    # rewind, down to token 300, evaluated only the 14 new tokens (~0.7 s).
     #
     # To measure, send a ~600-token prompt with "cache_prompt": false (a
     # repeated prompt is otherwise served from cache and skips prompt eval)

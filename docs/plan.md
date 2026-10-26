@@ -157,9 +157,25 @@ Findings from the two runs:
   first run and ~8 tok/s in the second, after a 15–50 s cold prime had used up
   the boost. Plan on ~8.
 
-Still to do: test whether a rewound prompt really forces full re-evaluation,
-and whether `--swa-full` fixes it; then benchmark Qwen3.5 against the Gemma
-baseline, including the same cache tests.
+**Rewind, 2026-10-26 (`bench.py --rewind`): fixed by `--swa-full`.** The
+1287-token prompt was primed, then re-sent cut off at an earlier point with a
+new 14-token ending. Ideally only those 14 tokens are evaluated:
+
+| Cut at token | Default: evaluated | `--swa-full`: evaluated |
+|---|---|---|
+| 1271, 1223, 1031 | 14 (0.8 s) | 14 (0.7–0.8 s) |
+| 643 (midpoint) | **657, full re-eval (23.6 s)** | 14 (0.7 s) |
+| 300 | **174, partial (6.4 s)** | 14 (0.7 s) |
+
+By default, rewinding works only near the end of the cache, back to somewhere
+between ~260 and ~650 tokens. Deeper, the server re-evaluates most or all of
+the prompt. This confirms the sliding-window explanation for the earlier 29-of-300
+result. With `--swa-full`, every rewind costs only the new tokens, so the
+compose file now sets it. Its RAM cost is still to be checked with
+`docker stats`; it should be small at a 4096 context.
+
+Still to do: record the RAM cost of `--swa-full`, then benchmark Qwen3.5
+against the Gemma baseline, including the cache and rewind tests.
 
 **If it fails:** stop and reconsider before building anything. Options in order
 of preference — drop to a smaller model (Qwen3.5 2B); try a smaller quant, since
@@ -195,7 +211,7 @@ PATCH logic yet.
 1. `docker/compose.yml` — the Phase 0 file grown up: `llama` plus `stt`, health
    checks, restart policies, and bind mounts under `/volume1/docker/patch`.
 2. `llama` — always warm, `--mlock`, two slots (`--parallel 2 --ctx-size 8192`),
-   q8_0 KV cache, `--threads 3 --threads-batch 4`. The reasoning for each flag
+   q8_0 KV cache, `--threads 3 --threads-batch 4`, `--swa-full`. The reasoning for each flag
    is in [architecture.md](architecture.md#designing-for-the-prompt-cache).
 3. `stt` — settle the recogniser first. Whisper pads every clip to a 30-second
    window, which is the wrong shape for 1–4 second push-to-talk utterances, so

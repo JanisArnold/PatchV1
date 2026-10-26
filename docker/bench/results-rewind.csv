@@ -1,0 +1,11 @@
+time,label,prompt,total,shared,tail,prompt_n,expected,prompt_ms,verdict
+2026-10-26T14:55:15,tb4,3-long,1287,1271,14,14,14,761,reused
+2026-10-26T14:55:18,tb4,3-long,1287,1223,14,14,14,773,reused
+2026-10-26T14:55:24,tb4,3-long,1287,1031,14,14,14,762,reused
+2026-10-26T14:55:59,tb4,3-long,1287,643,14,657,14,23565,FULL re-eval
+2026-10-26T14:56:32,tb4,3-long,1287,300,14,174,14,6383,partial
+2026-10-26T15:07:01,swafull,3-long,1287,1271,14,14,14,773,reused
+2026-10-26T15:07:05,swafull,3-long,1287,1223,14,14,14,770,reused
+2026-10-26T15:07:10,swafull,3-long,1287,1031,14,14,14,745,reused
+2026-10-26T15:07:23,swafull,3-long,1287,643,14,14,14,719,reused
+2026-10-26T15:07:51,swafull,3-long,1287,300,14,14,14,671,reused
