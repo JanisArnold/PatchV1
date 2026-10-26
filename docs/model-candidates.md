@@ -116,6 +116,10 @@ understand or speak another language, settle that before choosing STT and TTS,
 not after. Parakeet v3 and Kokoro both cover several languages, and that changes
 the ranking.
 
+**Decided 2026-10-26: English only, for now.** The Phase 1 benchmark therefore
+uses the English models: `.en` Whisper, Moonshine `en`, and Parakeet v2 rather
+than v3.
+
 ---
 
 ## Tuning, once a model is chosen
@@ -212,8 +216,8 @@ reason V0 already established. More RAM is out — single channel, capacity only
 
 1. **Phase 0** — speed measured for all three. Qwen3.5 4B is out (4.5 tok/s
    generation). Qwen3.5 2B beat the estimate above: ~30% faster than Gemma in
-   both phases, but it cannot rewind its cache. The choice between it and
-   Gemma now rests on reply quality. Results are in
+   both phases, but it cannot rewind its cache, and in the quality probes it
+   invented facts. **Gemma 4 E2B stays.** Results are in
    [plan.md](plan.md#phase-0--prove-the-nas-can-do-this-go--no-go).
 2. **Phase 1** — test Moonshine v2 against faster-whisper on short clips, and
    Kokoro against Piper on time-to-first-chunk. Both are cheap experiments that

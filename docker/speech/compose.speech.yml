@@ -1,0 +1,50 @@
+# PATCH — Phase 1 speech benchmark (one-shot, no shell needed)
+#
+# Paste into UGOS Container Manager > Project > Create, as its own project
+# next to the Phase 0 llama project. It installs the speech engines, runs
+# speech_bench.py once, writes the results, and exits.
+#
+# Before starting it, copy this folder's files onto the NAS (File Manager or
+# an SMB share from the PC):
+#
+#   /volume1/docker/patch/speech/speech_bench.py
+#   /volume1/docker/patch/speech/requirements.txt
+#   /volume1/docker/patch/speech/clips/          your recordings (optional)
+#
+# Results land in /volume1/docker/patch/speech/out/: a speech-<date>.md report
+# and sample-*.wav files to listen to. The container log shows progress. The
+# first run downloads ~1.5 GB of models into speech/cache/; later runs reuse it.
+#
+# To run it again, start the container again. It does not restart by itself.
+
+services:
+  speechbench:
+    image: python:3.12-slim
+    container_name: patch-speechbench
+    restart: "no"
+
+    volumes:
+      - /volume1/docker/patch/speech:/work
+
+    environment:
+      WORK: /work
+      PIP_CACHE_DIR: /work/cache/pip
+      HF_HOME: /work/cache/huggingface
+      HF_HUB_DISABLE_PROGRESS_BARS: "1"
+      # The llama container from compose.phase0.yml, reached through the
+      # host. Leave it running so TTS can be measured under load. If this
+      # cannot connect, put the NAS's LAN address here instead.
+      LLAMA_URL: http://host.docker.internal:8080
+      # Optional: run only some engines, e.g. "moonshine,piper".
+      ONLY: ""
+
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+
+    command: >
+      sh -c "pip install -q --root-user-action=ignore -r /work/requirements.txt
+      && python -u /work/speech_bench.py"
+
+    # The same four cores llama uses, as in the real stack.
+    cpuset: "0-3"
+    mem_limit: 3g

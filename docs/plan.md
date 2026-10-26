@@ -198,9 +198,23 @@ fill and compact sooner. That is workable, but it is a real constraint on
 `patch-core`, and it rules out ever editing anything above the tail between
 compactions.
 
-Still to do: compare reply quality (`bench.py --sample`, once per model, then
-read `samples-<label>.md` side by side). Pick Qwen3.5 2B only if its replies
-are at least as good as Gemma's; otherwise Gemma stays, slower but forgiving.
+**Quality, 2026-10-26 (`bench.py --sample`): Gemma stays.** Eight probes on
+top of the long conversation, read side by side in
+`docker/bench/samples-gemma.md` and `samples-qwen2b.md`. Qwen3.5 2B made things
+up: weather for Bern, yesterday's lunch, a two-hour marathon. It also confused
+itself with the user ("I hate recipes with more than ten"). Confabulation
+disqualifies a companion whose job is remembering things correctly. Gemma
+admitted what it could not know and used the memories well. Its faults are
+fixable in the prompt, so they are carried into Phase 2:
+
+- It referred to the user in the third person ("Janis' sister").
+- It gave a marathon in miles, despite the metric preference.
+- It offered to "look it up", which it cannot do.
+
+**Phase 0 verdict: go.** Gemma 4 E2B Q4_0 with `--threads 3
+--threads-batch 4 --cache-ram 1024 --swa-full`. A follow-up turn costs
+0.6–1.2 s of prompt eval, generation runs at ~8 tok/s, and the container uses
+~1.7 GB.
 
 **If it fails:** stop and reconsider before building anything. Options in order
 of preference — drop to a smaller model (Qwen3.5 2B); try a smaller quant, since
@@ -250,9 +264,21 @@ PATCH logic yet.
    [architecture.md](architecture.md#containers)), so there is no `tts` service.
    Prove it produces acceptable audio on the N100 now, before it is wired into
    anything.
-5. Decide whether PATCH ever needs to understand a language other than English.
-   The `.en` Whisper models and Moonshine are English-first, and that decision
-   gets expensive to reverse once the pipeline is built around it.
+5. **Decided 2026-10-26: English only, for now.** That keeps the `.en` Whisper
+   models, Moonshine and Parakeet v2 in the running. Adding a language later
+   means re-running the speech benchmark with multilingual models; nothing
+   else in the pipeline depends on it.
+
+**How to run 3 and 4:** [docker/speech/](../docker/speech/) holds a one-shot
+benchmark container for the Container Manager, so no SSH is needed. It
+compares Moonshine v2 (small, medium), faster-whisper (`base.en`, `small.en`)
+and Parakeet TDT 0.6B v2 on recognition, and Piper (lessac, ryan) against
+Kokoro (int8, fp32) on synthesis, including while `llama` generates. Record
+real clips first with `docker/speech/record_clips.py`. Synthetic clips make
+every recogniser look perfect, and the real question is how they handle
+Janis's accent. A local smoke test on the PC (12 threads, synthetic clips)
+already put Kokoro int8 at ~1.1 s per first sentence against ~0.1 s for
+Piper, so Kokoro may not fit on the N100 at all.
 6. `docker/models/README.md` recording exactly which files were downloaded and
    from where, so this is reproducible after a disk failure.
 
@@ -436,8 +462,8 @@ annoying, and muting is instant and visible on the face.
 
 | Question | Blocks | When |
 |---|---|---|
-| Which model, given real measured speed? | everything downstream | Phase 0 — Gemma E2B vs Qwen3.5 2B; speed measured, quality still to compare |
-| English only, or other languages too? | STT and TTS model choice | Phase 1, before choosing |
+| Which model, given real measured speed? | everything downstream | **Resolved:** Gemma 4 E2B. Qwen3.5 2B was faster but confabulated |
+| English only, or other languages too? | STT and TTS model choice | **Resolved:** English only, for now |
 | Is `/volume1` on HDD or NVMe? | cold start, spin-up stalls, `--mlock` | Phase 0 — the 28 s load is a hint |
 | 8 GB, or a 16 GB stick? | capacity only — never speed, single channel | after `docker stats` on the full stack |
 | Is the NAS somewhere fan noise matters? | thread caps | Phase 0 |

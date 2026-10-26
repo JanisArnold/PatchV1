@@ -20,3 +20,8 @@ knowledgebase.md
 benchmark-results/
 
 .env
+
+# Phase 1 speech benchmark: personal voice recordings, models, raw output
+docker/speech/clips/
+docker/speech/cache/
+docker/speech/out/
