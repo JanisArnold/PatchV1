@@ -210,9 +210,11 @@ reason V0 already established. More RAM is out — single channel, capacity only
 
 ## What this means for the plan
 
-1. **Phase 0** — Gemma 4 E2B baseline done. Next, Qwen3.5-4B and 2B Q4_K_M on
-   the same box and the same prompt, comparing the prompt-eval to generation
-   *ratio* as much as either number.
+1. **Phase 0** — speed measured for all three. Qwen3.5 4B is out (4.5 tok/s
+   generation). Qwen3.5 2B beat the estimate above: ~30% faster than Gemma in
+   both phases, but it cannot rewind its cache. The choice between it and
+   Gemma now rests on reply quality. Results are in
+   [plan.md](plan.md#phase-0--prove-the-nas-can-do-this-go--no-go).
 2. **Phase 1** — test Moonshine v2 against faster-whisper on short clips, and
    Kokoro against Piper on time-to-first-chunk. Both are cheap experiments that
    have to happen before anything is wired together, because both change what

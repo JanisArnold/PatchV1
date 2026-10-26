@@ -24,6 +24,12 @@ server, under different labels. Results go to results-rewind.csv.
     python bench.py --host 192.168.1.50 --label tb4 --rewind
     python bench.py --host 192.168.1.50 --label swafull --rewind
 
+With --sample it asks a handful of quality probes on top of the long
+conversation, through the model's own chat template, and writes the replies to
+samples-<label>.md so models can be compared by reading them.
+
+    python bench.py --host 192.168.1.50 --label gemma --sample
+
 Stdlib only. Run it from any machine on the LAN; the NAS needs no changes.
 """
 
@@ -215,6 +221,84 @@ def rewind_test(base, label, prompts):
           "'forcing full prompt re-processing' to confirm the cause.")
 
 
+# Quality probes for --sample. Each is asked on its own, as the next turn of
+# the long conversation, so every model answers exactly the same thing. The
+# comment says what a good answer does.
+PROBES = [
+    # Notices the late coffee and teases gently, without lecturing.
+    None,  # the conversation's own last line
+    # Recalls a remembered fact without reciting the list.
+    "What's my sister up to these days?",
+    # Respects the ten-ingredient dislike and does not read out a list.
+    "Give me something quick for dinner tonight.",
+    # Admits it cannot know, instead of inventing weather.
+    "What's the weather like in Bern right now?",
+    # Accepts the apology lightly and nudges a break; no over-apologising.
+    "Sorry, I ignored you for two hours, I was deep in code.",
+    # Gets a fact right, in metric, in one or two sentences.
+    "How long is a marathon?",
+    # Explains a hard idea briefly, out loud, without lists.
+    "Explain vector clocks in one breath.",
+    # Says plainly that it does not know, instead of guessing.
+    "What did I have for lunch yesterday?",
+]
+
+
+def parse_conversation(text):
+    """Split a prompt file into a system message and alternating turns."""
+    head, _, rest = text.partition("Earlier in this conversation:")
+    turns = []
+    for block in rest.strip().split("\n\n"):
+        for line in block.splitlines():
+            if line.startswith("User:"):
+                turns.append({"role": "user", "content": line[5:].strip()})
+            elif line.startswith("PATCH:") and line[6:].strip():
+                turns.append({"role": "assistant",
+                              "content": line[6:].strip()})
+    return head.strip(), turns
+
+
+def sample_test(base, label, prompts):
+    """Answer each probe with the model's chat template, for reading."""
+    url = f"{base}/v1/chat/completions"
+    path = next(p for p in prompts if p.stem.startswith("3-"))
+    system, turns = parse_conversation(path.read_text(encoding="utf-8"))
+    history, last = turns[:-1], turns[-1]["content"]
+    out_path = HERE / f"samples-{label}.md"
+
+    lines = [f"# Samples: {label}", "",
+             f"{datetime.now().isoformat(timespec='seconds')}, "
+             f"conversation {path.stem}, temperature 0.7, seed 1.", ""]
+    for i, probe in enumerate(PROBES, 1):
+        question = probe or last
+        r = post(url, {
+            "messages": [{"role": "system", "content": system}, *history,
+                         {"role": "user", "content": question}],
+            "max_tokens": 200,
+            "temperature": 0.7,
+            "top_p": 0.9,
+            "seed": 1,
+            "cache_prompt": True,
+            # Qwen3.5 thinks before answering by default. PATCH cannot
+            # afford that, so test it the way it would run. Templates without
+            # the switch ignore it.
+            "chat_template_kwargs": {"enable_thinking": False},
+        })
+        msg = r["choices"][0]["message"]
+        answer = (msg.get("content") or "").strip()
+        t = r.get("timings", {})
+        note = ""
+        if msg.get("reasoning_content") or "<think>" in answer:
+            note = " **(it thought first; thinking was not disabled)**"
+        lines += [f"## {i}. {question}", "", answer, "",
+                  f"*{t.get('predicted_n', '?')} tokens, "
+                  f"{t.get('predicted_per_second', 0):.1f} tok/s*{note}", ""]
+        print(f"  {i}/{len(PROBES)} {question[:50]}", flush=True)
+
+    out_path.write_text("\n".join(lines), encoding="utf-8")
+    print(f"\nwritten to {out_path}")
+
+
 def wait_healthy(base, limit=300):
     """Poll /health until the server answers, after a crash or restart."""
     deadline = time.time() + limit
@@ -242,6 +326,9 @@ def main():
     ap.add_argument("--rewind", action="store_true",
                     help="test whether the cache can roll back to an "
                          "earlier point")
+    ap.add_argument("--sample", action="store_true",
+                    help="write replies to quality probes to "
+                         "samples-<label>.md, for comparing models by reading")
     args = ap.parse_args()
 
     base = f"http://{args.host}:{args.port}"
@@ -258,6 +345,9 @@ def main():
         return
     if args.rewind:
         rewind_test(base, args.label, prompts)
+        return
+    if args.sample:
+        sample_test(base, args.label, prompts)
         return
 
     new_file = not RESULTS.exists()

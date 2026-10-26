@@ -171,16 +171,36 @@ By default, rewinding works only near the end of the cache, back to somewhere
 between ~260 and ~650 tokens. Deeper, the server re-evaluates most or all of
 the prompt. This confirms the sliding-window explanation for the earlier 29-of-300
 result. With `--swa-full`, every rewind costs only the new tokens, so the
-compose file now sets it. Its RAM cost is still to be checked with
-`docker stats`; it should be small at a 4096 context.
+compose file now sets it. Its RAM cost is negligible at a 4096 context. With
+`--swa-full` on, the container stayed at ~1.7 GB for a whole cache test, as
+read in the Container Manager. That is within the 1.5–2 GB range seen before.
 
-Still to do: record the RAM cost of `--swa-full`, then benchmark Qwen3.5 4B
-and 2B against the Gemma baseline with all three tests (speed, `--cache`,
-`--rewind`). File names are in
-[docker/models/README.md](../docker/models/README.md). Qwen3.5 is a hybrid
-with mostly linear-attention layers, which cannot rewind. If the rewind test
-fails there, Qwen can only win on a prompt layout that strictly appends, and
-that costs more than speed or quality numbers alone would show.
+**Qwen3.5, 2026-10-26 (all three tests, Q4_K_M, same config):**
+
+| | Prompt eval | Generation | Follow-up turn | Rewind |
+|---|---|---|---|---|
+| Gemma 4 E2B, `--swa-full` | 25–27 tok/s | 7.9–8.4 tok/s | 0.6–1.2 s | only new tokens, always |
+| Qwen3.5 2B | 33–36 tok/s | 10.2–10.5 tok/s | 0.4–0.7 s | 274–652 tokens, 5.6–19.7 s |
+| Qwen3.5 4B | 12.5 tok/s | 4.5–4.8 tok/s | 1.2–2.0 s | 274–652 tokens, 14–52 s |
+
+- **Qwen3.5 4B is out.** Its generation speed is below the 6 tok/s bar.
+- **Qwen3.5 2B is ~30% faster than Gemma in both phases.** Estimated first
+  audio after a follow-up turn is ~2.0 s, against ~2.7 s for Gemma.
+- **Qwen3.5 cannot rewind.** Changing even the last 16 tokens re-evaluated
+  514. The pattern across cut points suggests the server falls back to a few
+  saved checkpoints (around tokens 136 and 760 here), not to the change
+  itself. Gemma without `--swa-full` showed the same fallback at token 300.
+  Appending works normally (`--cache`: 9–16 tokens per follow-up).
+
+So Qwen3.5 2B only works with a prompt that strictly appends. A retrieved
+episode would have to stay in the history once added, and history would then
+fill and compact sooner. That is workable, but it is a real constraint on
+`patch-core`, and it rules out ever editing anything above the tail between
+compactions.
+
+Still to do: compare reply quality (`bench.py --sample`, once per model, then
+read `samples-<label>.md` side by side). Pick Qwen3.5 2B only if its replies
+are at least as good as Gemma's; otherwise Gemma stays, slower but forgiving.
 
 **If it fails:** stop and reconsider before building anything. Options in order
 of preference — drop to a smaller model (Qwen3.5 2B); try a smaller quant, since
@@ -416,7 +436,7 @@ annoying, and muting is instant and visible on the face.
 
 | Question | Blocks | When |
 |---|---|---|
-| Which model, given real measured speed? | everything downstream | Phase 0 — Gemma baseline done, Qwen3.5 still to test |
+| Which model, given real measured speed? | everything downstream | Phase 0 — Gemma E2B vs Qwen3.5 2B; speed measured, quality still to compare |
 | English only, or other languages too? | STT and TTS model choice | Phase 1, before choosing |
 | Is `/volume1` on HDD or NVMe? | cold start, spin-up stalls, `--mlock` | Phase 0 — the 28 s load is a hint |
 | 8 GB, or a 16 GB stick? | capacity only — never speed, single channel | after `docker stats` on the full stack |
