@@ -186,6 +186,16 @@ before retrieving anything. Keep that. Most turns then add zero volatile tokens,
 and the ones that do pay for a tight block — a few dozen tokens, not a few
 hundred. It sits at the tail, so it never invalidates the history above it.
 
+**Caveat: the cache may only extend, never rewind.** In the Phase 0 cache test,
+a prompt that shared ~300 leading tokens with the cached conversation reused 29
+of them. The likely cause is Gemma's sliding-window attention. Past the window,
+the server cannot roll the cache back to an earlier position, so any change in
+the middle of the prompt costs the *whole* prompt, not just the part after it.
+If that holds, the episode block above is a trap. It is appended on turn N,
+then absent on turn N+1, which is a rewind. Keeping episodes as ordinary
+appended history, or testing `--swa-full`, are the two ways out. This is to be
+confirmed in Phase 0 before `patch-core` depends on either.
+
 ### 2. Compact history in large steps, never one turn at a time
 
 The context window is finite, so old turns must eventually leave the prompt. The
@@ -198,7 +208,7 @@ Instead, let history grow to a threshold, then compact once. Summarise the older
 half into the summary block, drop those turns, and keep the recent ones. That
 invalidates the cache once per compaction, not once per turn. The threshold also
 bounds the context, and that matters for more than prompt eval: generation fell
-from 11.3 to 8.7 tok/s by ~900 tokens of context. Aim to keep the working prompt
+from 9.4 to 7.9 tok/s by ~1,300 tokens of context. Aim to keep the working prompt
 within roughly 1,500 tokens.
 
 ### 3. Background work must not evict the conversation

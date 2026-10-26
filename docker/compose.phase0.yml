@@ -54,6 +54,7 @@ services:
       --parallel 1
       --threads 3
       --threads-batch 4
+      --cache-ram 1024
 
     # Threads are split by phase, because the two phases hit different limits:
     #
@@ -71,6 +72,14 @@ services:
     # unchanged at ~8.5 tok/s. Short and long prompts gained the same ~17%.
     # If generation ever drops, something else on the box is competing for
     # the 4th core.
+    #
+    # --cache-ram 1024 caps the host-RAM prompt cache at 1 GiB. The server keeps
+    # evicted conversations there and restores them by prefix match. The cache
+    # test on 2026-09-23 saw a displaced 1300-token conversation come back after
+    # evaluating 5 tokens. The default cap is 8 GiB, more than this box can spare
+    # once STT and TTS run beside it. The container ran at 1.7-2 GB during that
+    # test. If the server refuses to start with "invalid argument", this build
+    # predates the flag; remove the line.
     #
     # To measure, send a ~600-token prompt with "cache_prompt": false (a
     # repeated prompt is otherwise served from cache and skips prompt eval)

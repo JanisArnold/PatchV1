@@ -114,29 +114,52 @@ prompts are not faster per token. Generation is 9.4 tok/s at short context. The
 11.3 above was a boost-clock reading. Both still pass or miss as before. Details
 in [model-candidates.md](model-candidates.md#tuning-once-a-model-is-chosen).
 
-**Cache hit, 2026-09-23 (`bench.py --cache`): proven.** Five follow-up turns on
-top of the 546- and 1287-token conversations evaluated only **9–18 tokens**
-each, in 0.4–1.1 s. That puts estimated first audio at 1.8–2.9 s, before STT
-and TTS. The design's central assumption holds.
+**Cache hit, 2026-09-23 (`bench.py --cache`): proven.** Run twice. The
+second run went to a freshly recreated container, so nothing could come from
+the RAM cache, and it is the cleaner of the two:
 
-Two side findings from the same run:
+| | Evaluated | Prompt eval | Generation |
+|---|---|---|---|
+| medium, prime | 546 | 15.1 s | 8.4 tok/s |
+| medium, 5 follow-ups | 10–18 | 0.6–1.1 s | 7.9–8.4 tok/s |
+| long, prime | 1258 | 50.8 s | 7.9 tok/s |
+| long, 5 follow-ups | 9–18 | 0.6–1.2 s | 7.4–7.8 tok/s |
 
-- **Both "prime" requests evaluated only 5 tokens,** even though the slot had
-  just held a different prompt. The server restored both conversations from
-  earlier benchmark runs. That is almost certainly llama-server's host-RAM prompt
-  cache (`--cache-ram`), which keeps evicted slot states in memory. The
-  llama.cpp version this was measured on defaults it to 8 GiB, above the
-  container's 6 GB `mem_limit`. That is the prime suspect for the earlier
-  connection reset: an OOM kill once enough states had piled up. Confirm the
-  flag in the startup log, then cap it explicitly.
-- **Generation ran at ~11 tok/s** in short turns with pauses between them,
-  against 9.4 in the back-to-back speed test. Real conversation is bursty, so
-  the boost clock may cover most first sentences. Don't plan on it, but don't
-  be surprised by it.
+A follow-up turn pays only for the new line, at 0.6–1.2 s. The design's central
+assumption holds. The cold prime is as expensive as the speed test predicted,
+which is why rule 4 (warm the cache during idle time) is not optional.
 
-Still to do: cap `--cache-ram` and confirm the reset was an OOM kill, record
-RAM headroom with `docker stats` and `free -h`, and benchmark Qwen3.5 against
-the Gemma baseline.
+Findings from the two runs:
+
+- **Partial prefix reuse did not work.** The long prime shares roughly 300
+  tokens of persona and memories with the medium conversation that was in the
+  slot. It reused 29 of them and re-evaluated the remaining 1258. Appending to
+  a cached prompt works; rewinding to a point in its middle apparently does
+  not. The likely cause is Gemma's sliding-window attention. Once the context
+  is longer than the window, the server cannot roll the cache back to an
+  arbitrary earlier position. This matters for the prompt layout. See
+  [architecture.md](architecture.md#designing-for-the-prompt-cache).
+- **The host-RAM prompt cache restores whole conversations.** In the first run,
+  both primes evaluated only 5 tokens, because the server restored them from
+  earlier benchmark runs. The log confirms it: the medium prime was assigned by
+  LRU after a 60-token warm-up, and the long one matched the slot by only 24%.
+  This is `--cache-ram`, whose default cap is 8 GiB. The compose file now sets
+  1 GiB, and the server accepts the flag.
+- **RAM is not a constraint.** During the second run the container used
+  ~1.5 GB, and the whole NAS 2.4 GB used plus 4.8 GB page cache. The model file
+  is memory-mapped, so it lives in that page cache. It is reclaimable, which
+  means UGOS can evict it under pressure, so `--mlock` is worth setting in the
+  real stack. OOM is therefore an unlikely cause of the earlier connection
+  reset. That reset remains unexplained: the baseline container's log was lost
+  when it was recreated. If it recurs, check `OOMKilled` and `RestartCount` in
+  `docker inspect patch-llama` before redeploying anything.
+- **Generation depends on what the CPU just did.** It ran at ~11 tok/s in the
+  first run and ~8 tok/s in the second, after a 15–50 s cold prime had used up
+  the boost. Plan on ~8.
+
+Still to do: test whether a rewound prompt really forces full re-evaluation,
+and whether `--swa-full` fixes it; then benchmark Qwen3.5 against the Gemma
+baseline, including the same cache tests.
 
 **If it fails:** stop and reconsider before building anything. Options in order
 of preference — drop to a smaller model (Qwen3.5 2B); try a smaller quant, since
