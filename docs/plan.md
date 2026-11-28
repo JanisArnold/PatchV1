@@ -273,12 +273,23 @@ PATCH logic yet.
 benchmark container for the Container Manager, so no SSH is needed. It
 compares Moonshine v2 (small, medium), faster-whisper (`base.en`, `small.en`)
 and Parakeet TDT 0.6B v2 on recognition, and Piper (lessac, ryan) against
-Kokoro (int8, fp32) on synthesis, including while `llama` generates. Record
-real clips first with `docker/speech/record_clips.py`. Synthetic clips make
-every recogniser look perfect, and the real question is how they handle
-Janis's accent. A local smoke test on the PC (12 threads, synthetic clips)
+Kokoro (int8, fp32) on synthesis, including while `llama` generates.
+
+**Decided 2026-11-28: run it without recorded clips.** The benchmark falls
+back to synthetic speech, which settles every speed question (latency, RAM,
+TTS time, slowdown under load) but makes every recogniser look perfect, so it
+cannot judge accuracy on Janis's accent. Pick the recogniser on latency for
+now. Accuracy is checked later on real speech that the Phase 2 dev client
+saves as a side effect of use (Phase 2, step 7); if transcripts are poor,
+rerun the benchmark on those clips and swap the engine, which is one config
+line behind the STT interface. `docker/speech/record_clips.py` stays for a
+deliberate recording session if one is ever wanted.
+
+A local smoke test on the PC (12 threads, synthetic clips)
 already put Kokoro int8 at ~1.1 s per first sentence against ~0.1 s for
-Piper, so Kokoro may not fit on the N100 at all.
+Piper, so Kokoro may not fit on the N100 at all. Step-by-step instructions,
+how to read the report, and troubleshooting are in
+[docker/speech/README.md](../docker/speech/README.md).
 6. `docker/models/README.md` recording exactly which files were downloaded and
    from where, so this is reproducible after a disk failure.
 
@@ -314,8 +325,14 @@ protocol against a laptop client first means the Pi never blocks progress.
    `first_token_ms`, `first_audio_ms`, `total_ms`, and token counts.
    `first_audio_ms` is the headline number; `prompt_n` is the early warning.
 7. A `tools/devclient.py` that uses the laptop microphone and speakers and speaks
-   the same protocol the Pi will.
-8. Only `patch-core`'s port is published. `llama` and `stt` stop exposing theirs.
+   the same protocol the Pi will. It saves every utterance as a 16 kHz WAV
+   with what STT heard beside it, in the same `NN.wav` / `NN.txt` layout the
+   speech benchmark reads. Correcting the `.txt` files turns ordinary use into
+   the accent test Phase 1 skipped. The folder is gitignored, like
+   `docker/speech/clips/`.
+8. STT and TTS sit behind small interfaces in `patch-core`, chosen by config,
+   so the engine can change without touching the turn pipeline.
+9. Only `patch-core`'s port is published. `llama` and `stt` stop exposing theirs.
 
 **Acceptance:** hold a five-turn spoken conversation from the laptop. Median
 `first_audio_ms` under 3000 ms (the budget works out to ~2.8 s), and `prompt_n`

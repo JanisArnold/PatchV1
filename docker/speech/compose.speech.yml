@@ -9,7 +9,9 @@
 #
 #   /volume1/docker/patch/speech/speech_bench.py
 #   /volume1/docker/patch/speech/requirements.txt
-#   /volume1/docker/patch/speech/clips/          your recordings (optional)
+#   /volume1/docker/patch/speech/clips/          your recordings (optional;
+#                                                without them it uses synthetic
+#                                                speech: speed only, no accuracy)
 #
 # Results land in /volume1/docker/patch/speech/out/: a speech-<date>.md report
 # and sample-*.wav files to listen to. The container log shows progress. The

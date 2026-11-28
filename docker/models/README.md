@@ -63,8 +63,13 @@ does nothing for these layers. Appending (the `--cache` test) should still work.
 
 ## Later additions
 
-- **STT** — Moonshine v2 or faster-whisper `base.en` int8, decided in Phase 1.
-- **TTS** — Piper `en_US-lessac-medium` or Kokoro-82M, decided in Phase 1.
+- **STT** — Moonshine v2, faster-whisper `.en` int8 or Parakeet TDT 0.6B v2,
+  decided in Phase 1.
+- **TTS** — Piper `en_US-lessac-medium` / `ryan-high` or Kokoro v1.0, decided
+  in Phase 1.
+
+The speech benchmark in [docker/speech/](../speech/README.md) downloads all of
+these into its own cache. Only the winners get recorded here, with exact files.
 
 Both choices are open; the candidates and how to compare them are in
 [docs/model-candidates.md](../../docs/model-candidates.md). Record the exact

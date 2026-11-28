@@ -54,8 +54,9 @@ def wanted(label):
     return not ONLY or any(part in label for part in ONLY)
 
 # Used only if clips/ is empty. Synthetic speech is far easier to recognise
-# than a real voice, so these flatter every engine. Record real clips with
-# tools/record_clips.py for numbers that mean something.
+# than a real voice, so these flatter every engine: the speed numbers hold,
+# the WER does not. Real clips come from docker/speech/record_clips.py or,
+# from Phase 2 on, from the dev client.
 FALLBACK_CLIPS = [
     "Hey PATCH, what's the time?",
     "Remind me to take a break in an hour.",
@@ -168,7 +169,8 @@ def load_clips():
         return clips, False
 
     say("No recorded clips found; synthesising fallback clips with Piper.")
-    say("**These flatter every engine. Record real ones for a real result.**")
+    say("**Speed numbers are valid. WER is not: synthetic speech flatters "
+        "every engine, so compare recognisers on latency only.**")
     voice = piper_voice("en_US-ryan-high")
     for i, text in enumerate(FALLBACK_CLIPS):
         chunks = list(voice.synthesize(text))

@@ -25,3 +25,4 @@ benchmark-results/
 docker/speech/clips/
 docker/speech/cache/
 docker/speech/out/
+.speech-venv/

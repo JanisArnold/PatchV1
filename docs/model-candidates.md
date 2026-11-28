@@ -222,6 +222,8 @@ reason V0 already established. More RAM is out — single channel, capacity only
 2. **Phase 1** — test Moonshine v2 against faster-whisper on short clips, and
    Kokoro against Piper on time-to-first-chunk. Both are cheap experiments that
    have to happen before anything is wired together, because both change what
-   `patch-core` talks to.
+   `patch-core` talks to. Run without recorded clips (decided 2026-11-28), so
+   this settles speed only; accuracy on real speech follows in Phase 2 from
+   clips the dev client saves.
 3. Record the winners and the measured numbers in `docker/models/README.md`, and
    replace the estimates in `docs/plan.md` with real figures.
