@@ -339,6 +339,48 @@ protocol against a laptop client first means the Pi never blocks progress.
 under ~50 on every turn after the first. Barge-in works. Killing the `llama`
 container mid-turn produces an `error` state, not a hang.
 
+**Status, 2026-11-28: built and tested on the PC; acceptance not yet run.**
+Steps 1–8 exist in `core/` and `tools/devclient.py`. Step 9 waits for the
+real `compose.yml`, which waits for the Phase 1 TTS decision.
+
+- 17 tests (`tests/`) cover the turn lifecycle over a real WebSocket against
+  a fake llama-server: full turn, empty transcript, cancel, barge-in by a new
+  utterance, llama down (an `error` state, not a hang), token check, and
+  cache warming at startup. Cancel and barge-in are verified to close the
+  stream to llama, which is what stops generation server-side.
+- An end-to-end run of `python -m core` with the real engines on the PC
+  (faster-whisper `base.en`, Piper lessac, fake llama) transcribed a
+  synthesised question exactly and spoke the reply. Warm on the PC: Piper
+  ~85 ms per sentence, Whisper `base.en` ~650 ms for 3 s of audio. Both are
+  several times slower on their first call, so `patch-core` warms them at
+  startup. Whisper's 650 ms is on a 12-thread desktop; on the N100 it will be
+  worse, which is the latency case for Moonshine in the Phase 1 benchmark.
+- Design choices made while building:
+  - The prompt is rendered by llama-server's own template (`/apply-template`)
+    and sent raw to `/completion`, so the cached prefix is under byte-exact
+    control and the same text can warm the cache with `n_predict: 0`.
+  - A cancelled turn keeps the user's message and whatever was generated.
+    Those tokens are in slot 0 already, so recording them keeps the next
+    prefix intact.
+  - Until Phase 3, compaction drops the older half of the history instead
+    of summarising it, then re-warms the cache.
+  - A new connection replaces the old one, and the conversation survives
+    reconnects.
+
+**Running it on the PC** against the NAS's llama (port 8080 is still
+published by `compose.phase0.yml`):
+
+```
+py -m venv .venv
+.venv\Scripts\python -m pip install -r core/requirements.txt -r tools/requirements.txt
+$env:PATCH_LLAMA_URL = "http://<NAS-IP>:8080"; .venv\Scripts\python -m core
+.venv\Scripts\python tools/devclient.py          # second terminal
+```
+
+The first start downloads the Whisper and Piper models into `data/cache/`.
+Per-turn timings are appended to `data/turns.jsonl`; that file is the
+acceptance evidence. `.venv\Scripts\python -m pytest tests` runs the tests.
+
 ---
 
 ## Phase 3 — Memory

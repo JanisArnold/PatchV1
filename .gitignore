@@ -26,3 +26,7 @@ docker/speech/clips/
 docker/speech/cache/
 docker/speech/out/
 .speech-venv/
+
+# patch-core: downloaded models; devclient: saved utterances
+data/cache/
+tools/clips/

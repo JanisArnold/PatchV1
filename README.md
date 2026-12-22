@@ -32,8 +32,15 @@ That constraint shapes most of the design.
 
 ## Status
 
-Phase 0, in progress. `llama-server` runs on the NAS from
-[docker/compose.phase0.yml](docker/compose.phase0.yml) and the Gemma baseline is
-measured. No application code yet. The previous implementation lives in full on
-`main` (commit `4ae3818`) and is worth reading for the memory design and the
-sentence-streaming trick, both of which carry over.
+- **Phase 0, done:** the NAS can do it. Gemma 4 E2B runs on the NAS from
+  [docker/compose.phase0.yml](docker/compose.phase0.yml); a follow-up turn
+  costs ~1 s of prompt eval thanks to the prompt cache.
+- **Phase 1, waiting on one run:** the speech benchmark in
+  [docker/speech/](docker/speech/) picks the recogniser and the voice.
+- **Phase 2, built:** `patch-core` ([core/](core/)) and a laptop dev client
+  ([tools/devclient.py](tools/devclient.py)) speak the full protocol and pass
+  their tests on the PC. The spoken acceptance run against the NAS is next.
+  How to run it is in [the plan](docs/plan.md#phase-2--patch-core-and-the-protocol).
+
+The previous implementation lives in full on `main` (commit `4ae3818`) and is
+worth reading for the memory design, which carries over in Phase 3.
