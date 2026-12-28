@@ -56,6 +56,10 @@ class TurnRecord:
     sentences: int = 0
     history_tokens: int = 0
     notes: int = 0           # memory notes added to this turn's prompt
+    # Of the whole NAS; None elsewhere. Many page-ins mean it is short of
+    # memory and reads the model back from disk.
+    mem_free_mb: int | None = None
+    page_ins: int | None = None
     user: str = ""
     reply: str = ""
 
@@ -90,6 +94,18 @@ class Services:
 Send = Callable[[str | bytes], Awaitable[None]]
 
 
+def _proc(path: str, key: str) -> int | None:
+    """One number from a "key value" file in /proc."""
+    try:
+        for line in Path(path).read_text().splitlines():
+            name, value = line.split()[:2]
+            if name.rstrip(":") == key:
+                return int(value)
+    except (OSError, ValueError):
+        pass
+    return None
+
+
 async def run_turn(turn: int, said: bytes | str, conv: Conversation, svc: Services,
                    send: Send, set_state: Callable[[str], Awaitable[None]],
                    capture_rate: int = 16000,
@@ -100,6 +116,7 @@ async def run_turn(turn: int, said: bytes | str, conv: Conversation, svc: Servic
                      audio_ms=0 if isinstance(said, str)
                      else len(said) * 1000 // (2 * capture_rate))
     t0 = time.perf_counter()
+    faults = _proc("/proc/vmstat", "pgmajfault")
 
     def ms() -> int:
         return int((time.perf_counter() - t0) * 1000)
@@ -190,6 +207,9 @@ async def run_turn(turn: int, said: bytes | str, conv: Conversation, svc: Servic
         raise
     finally:
         rec.total_ms = ms()
+        if faults is not None:
+            rec.page_ins = (_proc("/proc/vmstat", "pgmajfault") or 0) - faults
+            rec.mem_free_mb = (_proc("/proc/meminfo", "MemAvailable") or 0) // 1024
         try:
             if rec.outcome in ("timeout", "truncated") and spoken:
                 reply = " ".join(spoken)

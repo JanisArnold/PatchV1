@@ -17,6 +17,8 @@ from pathlib import Path
 
 import numpy as np
 
+from core.services.onnx import session_options
+
 KOKORO_BASE = ("https://github.com/thewh1teagle/kokoro-onnx/releases/"
                "download/model-files-v1.0/")
 
@@ -35,13 +37,20 @@ class TTS:
 
 class PiperTTS(TTS):
     def __init__(self, voice: str, cache_dir: Path):
+        from onnxruntime import InferenceSession
         from piper import PiperVoice
         from piper.download_voices import download_voice
         d = cache_dir / "piper"
         d.mkdir(parents=True, exist_ok=True)
         if not (d / f"{voice}.onnx").exists():
             download_voice(voice, d)
-        self.voice = PiperVoice.load(d / f"{voice}.onnx")
+        path = d / f"{voice}.onnx"
+        self.voice = PiperVoice.load(path)
+        # load() takes no options. One thread, because it speaks while the
+        # model writes the next sentence on the other three.
+        self.voice.session = InferenceSession(
+            str(path), sess_options=session_options(1),
+            providers=["CPUExecutionProvider"])
         self.rate = self.voice.config.sample_rate
 
     def run(self, text: str) -> bytes:

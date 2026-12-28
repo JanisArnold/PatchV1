@@ -346,22 +346,39 @@ for the abbreviation "HSLU". The voice was annoying, so it is now Piper
 for `lessac` and 95 for `en_US-joe-medium`, the second choice. Janis's rule: it
 may sound robotic, speed matters more.
 
-**Open: replies start after 5.5-9.5 s**, against ~1.5 s in the acceptance run
-on the Phase 0 container. A timer, which skips the model, takes 1.2 s, so
-recognition and voice are not the reason. Tried on the PC:
+**Replies started after 5.5-10 s, and why.** The NAS's `turns.jsonl` showed
+~4 s of prompt evaluation per spoken turn, whether 11 or 44 tokens were new;
+~1.8 s for a typed one; 0.3-0.4 s on the Phase 0 container. Two causes, both
+ours: onnxruntime's spinning threads stalled the model, and the second slot
+slowed it. Details in
+[architecture.md](architecture.md#sharing-four-cores).
 
-- `--parallel 2` with 8192 context evaluates prompts about three times slower
-  than one slot (~70 against ~200 tok/s). The q8_0 cache, the batch size and
-  `--kv-unified` make no difference. On 12-44 new tokens this explains only a
-  part.
-- Recognition and the model sharing four cores costs ~0.1 s, not seconds.
-- Not ruled out: the NAS running short of memory and reading the model back
-  from disk, now that `--mlock` is gone. `turns.jsonl` shows where the time goes.
+Whole spoken turns on four cores of the PC, before and after: first audio
+1.1-2.8 s, now 0.6-1.0 s.
 
-New flags to measure on the NAS: `--parallel 2`, q8_0 cache, and
-`--batch-size 128`. The last one is there because llama-server only notices a
-cancelled request between batches. At ~27 tok/s, a default batch of up to 2048
-tokens could make a user wait for a background job they just interrupted.
+**Confirmed on the NAS the same day**, spoken turns, without the first one
+after a start:
+
+| | Before | After |
+|---|---|---|
+| Prompt evaluation | ~4.0 s | 0.5-1.6 s |
+| Generation | 3-10 tok/s | 9.4-10.9 tok/s |
+| First audio | 5.5-10.5 s | 3.1-4.4 s |
+
+Still above the 3 s target. What is left, for later:
+
+- Recognition takes 0.7-1.4 s, and the first sentence 0.6-2.2 s to be written.
+- The first turn after a start took 6.7 s, with 1,141 page-ins. Later turns
+  with many page-ins (`turns.jsonl`) also read slower than the ones with few,
+  though ~3.3 GB were free. Probably parts of the model come from disk. Worth
+  trying: keeping the model in memory with whatever replaced `--mlock`.
+
+**The voice jumps between high and deep, and stays that way for now**
+(Janis, 2026-12-28). Piper picks a new pitch for every sentence, 104 to 142 Hz
+for the same speaker, and switching off its randomness does not help. Shifting
+each sentence to one pitch by playing it slower or faster measured well and
+sounded worse, because it changes the timbre too. If this comes up again: try a
+steadier voice, or a pitch shift that keeps the timbre.
 
 **Measure:** transcription time for a 3 s clip (target under 400 ms), synthesis
 time for a 12-word sentence (target under 150 ms).

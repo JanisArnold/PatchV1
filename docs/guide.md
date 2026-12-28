@@ -101,8 +101,8 @@ no hardware, by typing.
   "burn", and Moonshine made "Lena" into "Lina". How it copes with your accent is unknown until you speak to it.
 - **Listening takes about 0.8 s on the NAS**, up to 1.8 s in the test. The
   target was 0.4 s, and no recogniser reached it.
-- **The new server settings are not measured on the NAS**, above all two
-  slots and `--batch-size 128`. They work on the PC.
+- **Replies start after 3-4.5 s on the NAS**, and the first one after a start
+  takes longer. The target is 3 s.
 
 ## Your next steps, in this order
 

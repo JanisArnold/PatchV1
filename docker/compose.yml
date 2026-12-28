@@ -27,21 +27,17 @@ services:
     volumes:
       - /volume1/docker/patch/models:/models:ro
     # Why each flag is there: docs/architecture.md, "Designing for the prompt
-    # cache". New compared to Phase 0, and not yet measured on the N100:
-    #   --parallel 2       slot 0 for the conversation, slot 1 for background
-    #   --cache-type q8_0  halves the memory of the two caches
+    # cache". Two that are easy to get wrong:
+    #   --parallel 1       a second slot made reading prompts ~3 times slower
     #   --batch-size 128   how much prompt is evaluated before the server
-    #                      looks up again. With the default of 2048, a user
-    #                      who interrupts a background job could wait ~30 s
-    #                      for it to notice; with 128 it is under ~5 s
+    #                      looks up again, so how long a user can wait for an
+    #                      interrupted background job: ~2 s
     command: >
       -m /models/gemma-4-E2B_q4_0-it.gguf
       --host 0.0.0.0
       --port 8080
-      --parallel 2
-      --ctx-size 8192
-      --cache-type-k q8_0
-      --cache-type-v q8_0
+      --parallel 1
+      --ctx-size 4096
       --batch-size 128
       --ubatch-size 128
       --threads 3
@@ -63,7 +59,9 @@ services:
       dockerfile: docker/patch-core/Dockerfile
       args:
         ALL_ENGINES: "0"
-    image: patch-core
+    # Raise the number with every update of app/. Otherwise Compose finds the
+    # old image and starts that instead of building the new one.
+    image: patch-core:2
     container_name: patch-core
     restart: unless-stopped
     # It waits for llama by itself, so the start order does not matter.

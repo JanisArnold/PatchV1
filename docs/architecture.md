@@ -229,25 +229,16 @@ distillation call — summary plus fact extraction, several hundred tokens —
 overwrites it. The next user turn then re-evaluates the entire conversation
 prompt from scratch: 20+ seconds, right when someone is waiting.
 
-So the server runs **two slots**. Foreground turns are pinned to slot 0 and
-background jobs to slot 1, using the `id_slot` request field:
+The first design was **two slots**, one of them for background jobs. On the
+first day on the NAS that turned out to be a bad trade: with `--parallel 2`,
+prompts evaluate about three times slower (measured on the PC, ~70 against
+~200 tok/s), and every turn pays for that.
 
-```
---parallel 2 --ctx-size 8192        # two slots of 4096 each
---cache-type-k q8_0 --cache-type-v q8_0   # halves the KV memory that costs
-```
-
-A possible alternative turned up in Phase 0. Recent llama-server builds keep
-evicted slot states in a host-RAM prompt cache (`--cache-ram`) and restore
-them by prefix match. In the cache test, a conversation displaced by other
-prompts came back after evaluating only 5 tokens. If that holds up, one slot plus a
-bounded RAM cache may do the job of two slots. Either way the RAM cache needs
-an explicit cap below the container's memory limit, because its default is
-larger than the whole box can spare.
-
-V0 insisted on `--parallel 1` because concurrent requests halved throughput on
-the Pi. The idle gate already prevents concurrency. What a second slot changes
-is where the KV cache lives, not how many requests run at once.
+So there is **one slot**, and llama-server's host-RAM prompt cache
+(`--cache-ram`) brings the conversation back after a background job displaced
+it. After a job, `patch-core` also warms the slot again. The RAM cache needs an
+explicit cap below the container's memory limit, because its default is larger
+than the whole box can spare.
 
 Background jobs must also be **preemptible**. The idle gate stops a job from
 *starting* while a turn is active. But a distillation that starts during a pause
@@ -260,9 +251,28 @@ An abort is only noticed between two batches of prompt evaluation, so the
 server runs with `--batch-size 128`. With the default of 2048, a job of 1,000
 tokens could block the user's turn for its full evaluation time.
 
-A server with a single slot, such as the Phase 0 container, still works:
-`patch-core` asks for the number of slots and lets background jobs share slot 0,
-then warms it again.
+`patch-core` asks the server for its number of slots. If there is a second one,
+background jobs use it.
+
+### Sharing four cores
+
+llama-server's threads wait for each other at every step of the calculation.
+One busy neighbour on one of their cores therefore stalls all of them.
+onnxruntime, which runs both Parakeet and Piper, keeps its threads spinning
+while they wait for work, and by default takes every core. Measured on four
+cores of the PC while Piper speaks without a pause:
+
+| Piper | Sentence, alone | Model meanwhile |
+|---|---|---|
+| default: 4 threads, spinning | 112 ms | **0.1 tok/s** |
+| 4 threads, no spinning | 140 ms | 6.9 tok/s |
+| 2 threads, no spinning | 142 ms | 5.4 tok/s |
+| **1 thread, no spinning** | 233 ms | **14.1 tok/s** |
+
+So Piper gets one core, the model writes with three (`--threads 3`), and
+neither spins. Parakeet uses four, because the model has nothing to do until it
+is done. `core/services/onnx.py` holds these settings. Any other onnxruntime
+engine added later must use them too.
 
 ### 4. Idle time is for warming the cache
 

@@ -26,6 +26,7 @@ import aiohttp
 import numpy as np
 
 from core.protocol import CAPTURE_RATE
+from core.services.onnx import session_options
 
 MIN_BYTES = CAPTURE_RATE * 2 // 5  # under 0.2 s, nothing was said
 # Below this peak (full scale is 1) there is no voice, only a quiet room.
@@ -89,8 +90,8 @@ class MoonshineSTT(LocalSTT):
 class ParakeetSTT(LocalSTT):
     def __init__(self, model: str):
         import onnx_asr
-        import onnxruntime
-        options = onnxruntime.SessionOptions()
+        # All four cores: the model has nothing to do until this is done.
+        options = session_options(4)
         if not _has_vnni():
             # Without VNNI, int8 products overflow and the model hears
             # nothing at all: every transcript is empty, with no error. This
