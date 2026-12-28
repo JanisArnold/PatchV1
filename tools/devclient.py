@@ -6,6 +6,13 @@ Enter starts talking, Enter again stops. Pressing Enter while PATCH is
 thinking or speaking interrupts it and starts a new utterance (barge-in).
 Type q and Enter to quit.
 
+Anything else you type is sent as if you had said it, so PATCH can be tried
+without a microphone. Commands:
+
+    /memory           what PATCH knows, and what it just looked up
+    /remember <text>  pin a fact
+    /forget <number>  delete a fact
+
 It speaks exactly the protocol the Pi will (core/protocol.py), so anything
 that works here works there, minus the audio hardware.
 
@@ -99,13 +106,17 @@ async def run(args) -> None:
     def read_keys():
         # readline, not `for line in sys.stdin`, which reads ahead in blocks.
         while line := sys.stdin.readline():
-            loop.call_soon_threadsafe(keys.put_nowait, line.strip().lower())
+            loop.call_soon_threadsafe(keys.put_nowait, line.strip())
         loop.call_soon_threadsafe(keys.put_nowait, "q")
 
     player = Player(args.output_device)
-    mic = sd.RawInputStream(samplerate=CAPTURE_RATE, channels=1, dtype="int16",
-                            blocksize=FRAME, device=args.input_device,
-                            callback=on_mic)
+    try:
+        mic = sd.RawInputStream(
+            samplerate=CAPTURE_RATE, channels=1, dtype="int16",
+            blocksize=FRAME, device=args.input_device, callback=on_mic)
+    except sd.PortAudioError as e:
+        print(f"no usable microphone ({e}); typing still works")
+        mic = None
     threading.Thread(target=read_keys, daemon=True).start()
 
     async with aiohttp.ClientSession() as http, \
@@ -116,9 +127,11 @@ async def run(args) -> None:
         if welcome.type != aiohttp.WSMsgType.TEXT:
             print("server refused the connection (check --token)")
             return
-        print("connected. Enter = talk / stop / interrupt, q = quit.")
-        mic.start()
-        state = {"turn": 0, "server": "idle"}
+        print("connected. Enter = talk / stop / interrupt, or type a message. "
+              "/memory, q = quit.")
+        if mic:
+            mic.start()
+        state = {"turn": 0, "hearing": 0, "server": "idle"}
 
         async def pump_frames():
             # The only sender, so control messages and audio frames reach
@@ -149,15 +162,35 @@ async def run(args) -> None:
                     pcm = pending_clips.pop(d["turn"], None)
                     if pcm and d["text"].strip() and not args.no_save:
                         save_clip(pcm, d["text"])
-                elif t == "speech_start":
+                elif t == "announce":
+                    state["hearing"] = d["turn"]
+                    print("  (PATCH speaks up)")
+                elif t == "speech_start" and d["turn"] == state["hearing"]:
                     player.start(d["turn"], d["rate"])
+                elif t == "say":
+                    print(f"  PATCH: {d['text']}")
+                elif t == "metrics" and d["first_audio_ms"] is not None:
+                    print(f"  first audio {d['first_audio_ms']} ms, "
+                          f"{d['prompt_n']} new prompt tokens, "
+                          f"{d['tok_per_s']} tok/s")
+                elif t == "memory":
+                    show_memory(d)
             print("disconnected.")
 
         async def handle_keys():
             while True:
                 key = await keys.get()
-                if key == "q":
+                if key.lower() == "q":
                     return
+                if key.startswith("/"):
+                    command, _, rest = key[1:].partition(" ")
+                    if command == "forget" and rest.strip().isdigit():
+                        out.put_nowait(msg("forget", id=int(rest)))
+                    elif command == "remember" and rest.strip():
+                        out.put_nowait(msg("remember", text=rest))
+                    else:
+                        out.put_nowait(msg("memory"))
+                    continue
                 if recording["turn"] is not None:
                     turn = recording["turn"]
                     recording["turn"] = None
@@ -165,11 +198,18 @@ async def run(args) -> None:
                     out.put_nowait(msg("utterance_end", turn=turn))
                     continue
                 if state["server"] in ("thinking", "speaking"):
-                    out.put_nowait(msg("cancel", turn=state["turn"]))
+                    out.put_nowait(msg("cancel", turn=state["hearing"]))
                     print("  (interrupted)")
                 # Also cuts audio still buffered after the server finished.
                 player.stop()
                 state["turn"] += 1
+                state["hearing"] = state["turn"]
+                if key:
+                    out.put_nowait(msg("text", turn=state["turn"], text=key))
+                    continue
+                if not mic:
+                    print("  no microphone; type a message instead")
+                    continue
                 recording["pcm"] = bytearray()
                 out.put_nowait(msg("utterance_start", turn=state["turn"]))
                 recording["turn"] = state["turn"]
@@ -180,9 +220,20 @@ async def run(args) -> None:
         await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
         for task in tasks:
             task.cancel()
-    mic.close()
+    if mic:
+        mic.close()
     if player.stream:
         player.stream.close()
+
+
+def show_memory(d: dict) -> None:
+    print(f"  summary: {d['summary'] or '(none yet)'}")
+    for f in d["facts"]:
+        print(f"  {f['id']:>4}. {f['text']}{'  (pinned)' if f['pinned'] else ''}")
+    print(f"  in the prompt: {d['history']} exchanges, ~{d['tokens']} tokens; "
+          f"background: {d['background']}")
+    for note in d["last_notes"]:
+        print(f"  looked up last turn: {note}")
 
 
 def save_clip(pcm: bytes, text: str) -> None:

@@ -1,0 +1,98 @@
+# PATCH: the real stack. Replaces compose.phase0.yml; stop that project first,
+# because the NAS does not have the memory for two language models.
+#
+# On the NAS it expects:
+#
+#   /volume1/docker/patch/app/      core/ and docker/ from this repo
+#   /volume1/docker/patch/models/   the .gguf file
+#   /volume1/docker/patch/data/     created by PATCH: memory, logs, voices
+#
+# tools/deploy.ps1 copies app/ there from the PC. Then either paste this file
+# into Container Manager > Project > Create, or run
+# `docker compose -f docker/compose.yml up -d --build` over SSH.
+#
+# Before the first start, set PATCH_TOKEN below. PATCH refuses to start with
+# the placeholder, because whoever has the token can read its memory.
+
+services:
+  llama:
+    # Pinned to the build that passed tools/acceptance.py on the NAS on
+    # 2026-12-22. A moving tag can change PATCH's behaviour overnight; run the
+    # acceptance test again after changing this.
+    image: ghcr.io/ggml-org/llama.cpp:server-b13597
+    container_name: patch-llm
+    restart: unless-stopped
+    # No published port: only patch-core can reach it. To run bench.py or
+    # tools/acceptance.py against it, add:  ports: ["8080:8080"]
+    volumes:
+      - /volume1/docker/patch/models:/models:ro
+    # Why each flag is there: docs/architecture.md, "Designing for the prompt
+    # cache". New compared to Phase 0, and not yet measured on the N100:
+    #   --parallel 2       slot 0 for the conversation, slot 1 for background
+    #   --cache-type q8_0  halves the memory of the two caches
+    #   --batch-size 128   how much prompt is evaluated before the server
+    #                      looks up again. With the default of 2048, a user
+    #                      who interrupts a background job could wait ~30 s
+    #                      for it to notice; with 128 it is under ~5 s
+    command: >
+      -m /models/gemma-4-E2B_q4_0-it.gguf
+      --host 0.0.0.0
+      --port 8080
+      --parallel 2
+      --ctx-size 8192
+      --cache-type-k q8_0
+      --cache-type-v q8_0
+      --batch-size 128
+      --ubatch-size 128
+      --threads 3
+      --threads-batch 4
+      --cache-ram 1024
+      --swa-full
+    cpuset: "0-3"
+    mem_limit: 6g
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:8080/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 180s
+
+  patch-core:
+    build:
+      context: /volume1/docker/patch/app
+      dockerfile: docker/patch-core/Dockerfile
+      args:
+        ALL_ENGINES: "0"
+    image: patch-core
+    container_name: patch-core
+    restart: unless-stopped
+    # It waits for llama by itself, so the start order does not matter.
+    depends_on: [llama]
+    ports:
+      - "8765:8765"
+    volumes:
+      - /volume1/docker/patch/data:/data
+    environment:
+      PATCH_TOKEN: change-me
+      PATCH_LLAMA_URL: http://llama:8080
+      PATCH_DATA: /data
+      PATCH_CACHE: /data/cache
+      HF_HOME: /data/cache/huggingface
+      # PATCH tells the time from this.
+      TZ: Europe/Zurich
+      # Chosen by the Phase 1 benchmark on 2026-12-22 (docs/plan.md).
+      # Other engines: core/services/stt.py, tts.py.
+      PATCH_STT: parakeet:nemo-parakeet-tdt-0.6b-v2
+      PATCH_TTS: piper:en_GB-northern_english_male-medium
+      # To give PATCH another character, put a persona.md into data/ and
+      # uncomment:
+      # PATCH_PERSONA: /data/persona.md
+    cpuset: "0-3"
+    mem_limit: 2g
+    healthcheck:
+      # Unhealthy also when llama is down, which is what one wants to know.
+      test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://localhost:8765/health', timeout=4)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 300s

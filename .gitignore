@@ -30,3 +30,7 @@ docker/speech/out/
 # patch-core: downloaded models; devclient: saved utterances
 data/cache/
 tools/clips/
+
+# Made on the PC: voice samples and the package for the NAS
+data/voices/
+data/patch-app.zip

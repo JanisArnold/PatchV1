@@ -1,4 +1,4 @@
-"""WebSocket server, connection lifecycle, auth, and cache warming.
+"""WebSocket server, web page, connection lifecycle, auth, and cache warming.
 
 One client at a time: a new connection replaces the old one, so a Pi that
 reconnects after a network drop never finds itself locked out by its own
@@ -13,11 +13,14 @@ import logging
 
 from aiohttp import WSMsgType, web
 
+from core.background import Background
 from core.config import Config
 from core.prompt import Conversation
 from core.protocol import IDLE, msg
+from core.reminders import Reminders
 from core.session import Session
 from core.turn import Services
+from core.web import WebPage
 
 log = logging.getLogger("patch.server")
 
@@ -32,12 +35,23 @@ class Server:
         self.cfg, self.conv, self.svc = cfg, conv, svc
         self.session: Session | None = None
         self._warm_task: asyncio.Task | None = None
+        self._warm_again = False
+        self._background_task: asyncio.Task | None = None
+        self.background = Background(
+            conv, svc.llama, self.schedule_warm, idle_s=cfg.idle_s,
+            backup_dir=cfg.data_dir / "backups" if cfg.backups else None)
         svc.on_prefix_change = self.schedule_warm
+        self.reminders = Reminders(conv.store)
+        self._reminder_task: asyncio.Task | None = None
+        self.web = WebPage(self)
+        svc.skill = self.reminders.handle
+        svc.on_user = self._user_is_here
 
     def app(self) -> web.Application:
         app = web.Application()
         app.router.add_get("/ws", self.handle_ws)
         app.router.add_get("/health", self.handle_health)
+        self.web.add_routes(app)
         app.on_startup.append(self._on_startup)
         app.on_cleanup.append(self._on_cleanup)
         return app
@@ -61,7 +75,8 @@ class Server:
             old = self.session
             await old.abort()
             await old.ws.close(code=4000, message=b"replaced")
-        session = self.session = Session(ws, self.conv, self.svc)
+        session = self.session = Session(
+            ws, self.conv, self.svc, self.background)
         log.info("client %s connected", peer)
         await session.set_state(IDLE)
 
@@ -77,8 +92,24 @@ class Server:
             await session.abort()
             if self.session is session:
                 self.session = None
+                # The client may have vanished in the middle of an utterance.
+                self.background.idle()
             log.info("client %s disconnected", peer)
         return ws
+
+    def token_ok(self, given: str) -> bool:
+        return not self.cfg.token or hmac.compare_digest(
+            given.encode(), self.cfg.token.encode())
+
+    # --- reminders --------------------------------------------------------
+
+    def _user_is_here(self) -> None:
+        self.reminders.acknowledge()
+        self.web.interrupt()
+
+    async def _announce(self, text: str) -> None:
+        self.conv.announced(text)
+        await self.session.announce(text)
 
     async def _hello(self, ws: web.WebSocketResponse) -> bool:
         try:
@@ -88,8 +119,7 @@ class Server:
             return False
         if hello.get("t") != "hello":
             return False
-        if self.cfg.token and not hmac.compare_digest(
-                str(hello.get("token", "")), self.cfg.token):
+        if not self.token_ok(str(hello.get("token", ""))):
             log.warning("client rejected: wrong token")
             return False
         await ws.send_str(msg("welcome", version=1))
@@ -98,8 +128,20 @@ class Server:
     # --- cache warming ----------------------------------------------------
 
     def schedule_warm(self) -> None:
+        self.svc.warming = True
         if self._warm_task is None or self._warm_task.done():
-            self._warm_task = asyncio.create_task(self._warm())
+            self._warm_task = asyncio.create_task(self._warm_until_current())
+        else:
+            # One is under way with the old prefix; run once more after it.
+            self._warm_again = True
+
+    async def _warm_until_current(self) -> None:
+        while True:
+            self._warm_again = False
+            await self._warm()
+            if not self._warm_again:
+                self.svc.warming = False
+                return
 
     async def _warm(self) -> None:
         """Put the stable prefix into slot 0 before anyone needs it, so a
@@ -114,11 +156,14 @@ class Server:
             log.warning("llama never became healthy; skipping cache warm")
             return
         try:
-            prompt = await self.svc.llama.render(
-                self.conv.messages(), add_generation_prompt=False)
-            t = await self.svc.llama.warm(prompt)
-            log.info("cache warmed: %s prompt tokens evaluated in %s ms",
-                     t.prompt_n, round(t.prompt_ms or 0))
+            async with self.svc.slot:
+                prompt = await self.svc.llama.render_prefix(
+                    self.conv.messages())
+                t = await self.svc.llama.warm(prompt)
+            # Every turn ends with a small one; only the big ones are news.
+            log.log(logging.INFO if (t.prompt_n or 0) > 100 else logging.DEBUG,
+                    "cache warmed: %s prompt tokens evaluated in %s ms",
+                    t.prompt_n, round(t.prompt_ms or 0))
         except Exception as e:
             log.warning("cache warm failed: %s", e)
 
@@ -132,8 +177,16 @@ class Server:
         except Exception as e:
             log.warning("speech warm-up failed: %s", e)
         self.schedule_warm()
+        self._background_task = asyncio.create_task(self.background.run())
+        self._reminder_task = asyncio.create_task(self.reminders.run(
+            lambda: self.session is not None and not self.session.busy,
+            self._announce))
 
     async def _on_cleanup(self, _app) -> None:
-        if self._warm_task:
-            self._warm_task.cancel()
+        tasks = [t for t in (self._warm_task, self._background_task,
+                             self._reminder_task) if t]
+        for t in tasks:
+            t.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
         await self.svc.llama.close()
+        self.conv.store.close()

@@ -23,6 +23,11 @@ IDLE, LISTENING, THINKING, SPEAKING, ERROR = (
     "idle", "listening", "thinking", "speaking", "error")
 
 
+# Turns PATCH starts itself, such as a due reminder, are numbered from here, so
+# they can never be mistaken for one the client counted.
+SERVER_TURNS = 1 << 31
+
+
 def pack_audio(turn: int, pcm: bytes) -> bytes:
     return _HEADER.pack(turn) + pcm
 

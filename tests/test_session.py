@@ -25,16 +25,22 @@ class FakeLlama:
         self.delay = delay
         self.completions = []
         self.aborted = asyncio.Event()
+        self.background_reply = [
+            "SUMMARY: You talked about a hike.\n", "FACT: user | sister | Lena\n"]
 
     def app(self):
         app = web.Application()
         app.router.add_get("/health", self.health)
+        app.router.add_get("/props", self.props)
         app.router.add_post("/apply-template", self.template)
         app.router.add_post("/completion", self.completion)
         return app
 
     async def health(self, _request):
         return web.json_response({"status": "ok"})
+
+    async def props(self, _request):
+        return web.json_response({"total_slots": 2})
 
     async def template(self, request):
         body = await request.json()
@@ -51,7 +57,7 @@ class FakeLlama:
         resp = web.StreamResponse()
         await resp.prepare(request)
         try:
-            for piece in REPLY:
+            for piece in self.background_reply if body["id_slot"] == 1 else REPLY:
                 await asyncio.sleep(self.delay)
                 await resp.write(b"data: " + json.dumps(
                     {"content": piece, "stop": False}).encode() + b"\n\n")
@@ -81,7 +87,7 @@ class FakeTTS:
 
 class SessionTests(unittest.IsolatedAsyncioTestCase):
     async def start(self, llama_delay=0.0, stt_text="what's up", token="",
-                    llama_up=True):
+                    llama_up=True, budget=1500, idle_s=60.0):
         self.fake = FakeLlama(llama_delay)
         if llama_up:
             self.llama_srv = TestServer(self.fake.app())
@@ -91,10 +97,12 @@ class SessionTests(unittest.IsolatedAsyncioTestCase):
             url = "http://127.0.0.1:9"  # nothing listens there
         self.tmp = tempfile.TemporaryDirectory()
         self.log_path = Path(self.tmp.name) / "turns.jsonl"
-        self.conv = Conversation("persona")
+        self.conv = Conversation("persona", budget=budget)
         svc = Services(llama=Llama(url), stt=FakeSTT(stt_text), tts=FakeTTS(),
                        log_path=self.log_path)
-        self.server = Server(Config(token=token, llama_url=url), self.conv, svc)
+        self.server = Server(
+            Config(token=token, llama_url=url, idle_s=idle_s, backups=False),
+            self.conv, svc)
         self.core_srv = TestServer(self.server.app())
         await self.core_srv.start_server()
         self.http = aiohttp.ClientSession()
@@ -156,7 +164,7 @@ class SessionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(sum(e[2] for e in events if isinstance(e, tuple)),
                          2 * 10000)  # two sentences of 10000 bytes each
 
-        self.assertEqual(self.conv.history[-1]["content"],
+        self.assertEqual(self.conv.history[-1].reply,
                          "Sure, that works fine. Want anything else?")
         call = self.fake.completions[-1]
         self.assertEqual(call["id_slot"], 0)
@@ -196,7 +204,7 @@ class SessionTests(unittest.IsolatedAsyncioTestCase):
         rec = json.loads(self.log_path.read_text().splitlines()[-1])
         self.assertEqual(rec["outcome"], "cancelled")
         # The partial reply is kept: those tokens are in the KV cache.
-        self.assertEqual(self.conv.history[0]["content"], "what's up")
+        self.assertEqual(self.conv.history[0].sent, "what's up")
         await ws.close()
 
     async def test_barge_in_with_new_utterance(self):
@@ -238,6 +246,146 @@ class SessionTests(unittest.IsolatedAsyncioTestCase):
         warm = self.fake.completions[0]
         self.assertEqual(warm["n_predict"], 0)
         self.assertEqual(warm["id_slot"], 0)
+
+    async def test_warm_up_waits_until_the_turn_is_in_the_history(self):
+        await self.start()
+        await self._wait_for_warm()
+        ws = await self.connect()
+        speaking, go_on = asyncio.Event(), asyncio.Event()
+
+        async def slow(text):
+            speaking.set()
+            await go_on.wait()
+            return b"\x00\x01" * 5000
+        self.server.svc.tts.synthesize = slow
+        await ws.send_str(msg("text", turn=1, text="hello"))
+        await asyncio.wait_for(speaking.wait(), 3)
+        # Generation ends while the voice is still busy. A warm-up now would
+        # not know this turn yet.
+        before = len(self.fake.completions)
+        self.server.schedule_warm()
+        await asyncio.sleep(0.3)
+        self.assertEqual(len(self.fake.completions), before)
+        go_on.set()
+        await self.collect(ws, lambda ev: any(
+            isinstance(e, dict) and e.get("t") == "metrics" for e in ev))
+        async with asyncio.timeout(3):
+            while self.server.svc.warming:
+                await asyncio.sleep(0.02)
+        warm = [c for c in self.fake.completions if c["n_predict"] == 0]
+        self.assertGreater(len(warm), 1)
+        for c in warm[1:]:
+            self.assertIn("anything else?", c["prompt"])
+
+    async def test_typed_turn_skips_recognition(self):
+        await self.start(stt_text="not this")
+        ws = await self.connect()
+        await ws.send_str(msg("text", turn=1, text="hello there"))
+        await self.collect(ws, lambda ev: "speaking" in self.states(ev)
+                           and self.states(ev)[-1] == "idle")
+        self.assertEqual(self.conv.history[0].sent, "hello there")
+        await ws.close()
+
+    async def test_idle_time_distils_and_rewarms(self):
+        await self.start(budget=1, idle_s=0.05)
+        ws = await self.connect()
+        for turn in (1, 2):
+            await ws.send_str(msg("text", turn=turn, text=f"message {turn}"))
+            await self.collect(ws, lambda ev: "speaking" in self.states(ev)
+                               and self.states(ev)[-1] == "idle")
+        async with asyncio.timeout(3):
+            while "Lena" not in self.conv.system or \
+                    self.fake.completions[-1]["n_predict"] != 0:
+                await asyncio.sleep(0.02)
+        self.assertIn("talked about a hike", self.conv.system)
+        # Only the job used slot 1, and the new prefix went back to slot 0.
+        self.assertEqual({c["id_slot"] for c in self.fake.completions
+                          if "New conversation:" in c["prompt"]}, {1})
+        self.assertIn("Lena", self.fake.completions[-1]["prompt"])
+        await ws.close()
+
+    async def test_speaking_interrupts_background_work(self):
+        await self.start(budget=1, idle_s=0.05)
+        self.conv.commit("a", "b")
+        self.conv.commit("c", "d")
+        self.fake.background_reply = ["SUMMARY: slow"] * 50
+        self.fake.delay = 0.1
+        ws = await self.connect()
+        async with asyncio.timeout(3):
+            while 1 not in [c["id_slot"] for c in self.fake.completions]:
+                await asyncio.sleep(0.02)
+        await asyncio.sleep(0.15)
+        await ws.send_str(msg("utterance_start", turn=1))
+        await asyncio.wait_for(self.fake.aborted.wait(), 2)
+        self.assertEqual(len(self.conv.history), 2)  # nothing half-applied
+        await ws.close()
+
+    async def test_memory_can_be_read_and_edited(self):
+        await self.start()
+        ws = await self.connect()
+
+        async def ask(*a, **k):
+            await ws.send_str(msg(*a, **k))
+            ev = await self.collect(ws, lambda ev: any(
+                isinstance(e, dict) and e["t"] == "memory" for e in ev))
+            return ev[-1]
+        m = await ask("remember", text="allergic to peanuts")
+        self.assertIn("allergic to peanuts", self.conv.system)
+        self.assertTrue(m["facts"][0]["pinned"])
+        m = await ask("forget", id=m["facts"][0]["id"])
+        self.assertEqual(m["facts"], [])
+        self.assertNotIn("peanuts", self.conv.system)
+        await ws.close()
+
+    async def test_reminder_command_skips_the_model(self):
+        await self.start()
+        ws = await self.connect()
+        await self._wait_for_warm()
+        before = [c for c in self.fake.completions if c.get("stream")]
+        await ws.send_str(msg("text", turn=1, text="Set a timer for ten minutes"))
+        events = await self.collect(ws, lambda ev: "speaking" in self.states(ev)
+                                    and self.states(ev)[-1] == "idle")
+        said = [e["text"] for e in events if isinstance(e, dict) and e["t"] == "say"]
+        self.assertEqual(said, ["Okay, 10 minutes, starting now."])
+        self.assertEqual([c for c in self.fake.completions if c.get("stream")], before)
+        await ws.close()
+
+    async def test_web_page(self):
+        await self.start(token="secret")
+        url = self.core_srv.make_url
+        key = {"Authorization": "Bearer secret"}
+        async with self.http.get(url("/")) as r:
+            self.assertIn("PATCH", await r.text())
+        for headers in ({}, {"Authorization": "Bearer wröng"}):
+            async with self.http.get(url("/api/state"), headers=headers) as r:
+                self.assertEqual(r.status, 401)
+        async with self.http.post(url("/api/facts"), headers=key, json={"text": "likes tea"}):
+            pass
+        async with self.http.post(url("/api/say"), headers=key, json={"text": "hello"}) as r:
+            self.assertEqual(await r.text(), "Sure, that works fine.\nWant anything else?\n")
+        async with self.http.post(url("/api/say"), headers=key, data="x") as r:
+            self.assertEqual(r.status, 415)
+        async with self.http.get(url("/api/state"), headers=key) as r:
+            s = await r.json()
+        self.assertEqual(s["facts"][0]["text"], "note: likes tea")
+        self.assertEqual(s["turns"][0]["user"], "hello")
+        async with self.http.delete(url(f"/api/facts/{s['facts'][0]['id']}"), headers=key):
+            pass
+        self.assertEqual(self.conv.store.facts(), [])
+
+    async def test_device_interrupts_the_web_page(self):
+        await self.start(llama_delay=0.2)
+        ws = await self.connect()
+
+        async def ask():
+            async with self.http.post(self.core_srv.make_url("/api/say"),
+                                      json={"text": "hello"}) as r:
+                return await r.text()
+        answer = asyncio.create_task(ask())
+        await asyncio.sleep(0.5)
+        await ws.send_str(msg("utterance_start", turn=1))
+        self.assertIn("(interrupted)", await asyncio.wait_for(answer, 2))
+        await ws.close()
 
     async def _wait_for_warm(self):
         while not self.fake.completions:

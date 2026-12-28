@@ -249,7 +249,7 @@ PATCH logic yet.
 
 1. `docker/compose.yml` — the Phase 0 file grown up: `llama` plus `stt`, health
    checks, restart policies, and bind mounts under `/volume1/docker/patch`.
-2. `llama` — always warm, `--mlock`, two slots (`--parallel 2 --ctx-size 8192`),
+2. `llama` — always warm, two slots (`--parallel 2 --ctx-size 8192`),
    q8_0 KV cache, `--threads 3 --threads-batch 4`, `--swa-full`. The reasoning for each flag
    is in [architecture.md](architecture.md#designing-for-the-prompt-cache).
 3. `stt` — settle the recogniser first. Whisper pads every clip to a 30-second
@@ -297,6 +297,72 @@ how to read the report, and troubleshooting are in
 one-liner, the chosen TTS produces a playable file, and the stack survives a NAS
 reboot and comes back on its own.
 
+**Status, 2026-12-22:** `docker/compose.yml` and `docker/patch-core/Dockerfile`
+exist. They have not been built, because the PC has no Docker; it is checked
+that all Python packages exist for the container's platform. Speech recognition
+runs inside `patch-core` for now, not as a service of its own, which saves a
+container and a network hop. All engines of the benchmark can be selected with
+one line (`PATCH_STT`, `PATCH_TTS`).
+
+**Benchmark result on the NAS, 2026-12-22** (synthetic speech, so the
+latencies count and the error rates only roughly):
+
+| Recogniser | Latency, median (max) | Errors |
+|---|---|---|
+| **Parakeet TDT 0.6B v2, int8** | **811 ms (1845)** | none |
+| faster-whisper `base.en` | 953 ms (1054) | "leader" heard as "liter" |
+| Moonshine small | 1091 ms (2344), 532 ms if streamed | invents a "you" |
+| Moonshine medium | 1672 ms (1894), 1155 ms if streamed | invents a "Yeah." |
+| faster-whisper `small.en` | 3121 ms (3143) | "Raft" heard as "REFT" |
+
+| Voice | First sentence, median | While llama generates |
+|---|---|---|
+| **Piper `lessac-medium`** | **209 ms** | **668 ms** |
+| Piper `ryan-high` | 1290 ms | 3147 ms |
+| Kokoro int8 | 2415 ms | 5453 ms |
+| Kokoro fp32 | 2517 ms | 3563 ms |
+
+- **Parakeet and a Piper `medium` voice are set.** Both miss the targets above
+  (400 ms, 150 ms); nothing tested meets them. Changing either is one line.
+- **Parakeet needs about 0.8 GB of memory**, measured on the PC; the RAM
+  column of the benchmark report is not reliable.
+- **On a CPU without VNNI, int8 Parakeet returns empty text without an
+  error.** Found on the PC (i7-8700). `stt.py` switches to a slower, correct
+  mode there. The N100 is not affected.
+- **Continuous synthesis cuts generation from 9.0 to 2.3 tok/s.** Piper needs
+  only 7% of the time it speaks, so in a real reply the effect is short.
+- **If recognition feels slow:** streaming Moonshine while the user speaks
+  would save ~0.3 s, at the price of its invented words.
+
+**First start of the real stack, 2026-12-28:** the image builds on the NAS and
+`patch-core` starts. `llama` refused `--mlock` (`invalid argument`, build
+b13597), so the flag is gone. Without it UGOS may evict the model from memory
+when it is short; if replies are slow after a long pause, look there first.
+
+**First spoken conversation on the NAS, 2026-12-28:** everything works,
+including a timer that speaks up. Recognition coped with a real voice except
+for the abbreviation "HSLU". The voice was annoying, so it is now Piper
+`en_GB-northern_english_male-medium`: 83 ms per sentence on the PC against 89
+for `lessac` and 95 for `en_US-joe-medium`, the second choice. Janis's rule: it
+may sound robotic, speed matters more.
+
+**Open: replies start after 5.5-9.5 s**, against ~1.5 s in the acceptance run
+on the Phase 0 container. A timer, which skips the model, takes 1.2 s, so
+recognition and voice are not the reason. Tried on the PC:
+
+- `--parallel 2` with 8192 context evaluates prompts about three times slower
+  than one slot (~70 against ~200 tok/s). The q8_0 cache, the batch size and
+  `--kv-unified` make no difference. On 12-44 new tokens this explains only a
+  part.
+- Recognition and the model sharing four cores costs ~0.1 s, not seconds.
+- Not ruled out: the NAS running short of memory and reading the model back
+  from disk, now that `--mlock` is gone. `turns.jsonl` shows where the time goes.
+
+New flags to measure on the NAS: `--parallel 2`, q8_0 cache, and
+`--batch-size 128`. The last one is there because llama-server only notices a
+cancelled request between batches. At ~27 tok/s, a default batch of up to 2048
+tokens could make a user wait for a background job they just interrupted.
+
 **Measure:** transcription time for a 3 s clip (target under 400 ms), synthesis
 time for a 12-word sentence (target under 150 ms).
 
@@ -340,10 +406,10 @@ under ~50 on every turn after the first. Barge-in works. Killing the `llama`
 container mid-turn produces an `error` state, not a hang.
 
 **Status, 2026-11-28: built and tested on the PC; acceptance not yet run.**
-Steps 1–8 exist in `core/` and `tools/devclient.py`. Step 9 waits for the
-real `compose.yml`, which waits for the Phase 1 TTS decision.
+Steps 1–8 exist in `core/` and `tools/devclient.py`; step 9 is in
+`docker/compose.yml`. The update of 2026-12-22 is under Phase 3.
 
-- 17 tests (`tests/`) cover the turn lifecycle over a real WebSocket against
+- The tests (`tests/`) cover the turn lifecycle over a real WebSocket against
   a fake llama-server: full turn, empty transcript, cancel, barge-in by a new
   utterance, llama down (an `error` state, not a hang), token check, and
   cache warming at startup. Cancel and barge-in are verified to close the
@@ -362,8 +428,6 @@ real `compose.yml`, which waits for the Phase 1 TTS decision.
   - A cancelled turn keeps the user's message and whatever was generated.
     Those tokens are in slot 0 already, so recording them keeps the next
     prefix intact.
-  - Until Phase 3, compaction drops the older half of the history instead
-    of summarising it, then re-warms the cache.
   - A new connection replaces the old one, and the conversation survives
     reconnects.
 
@@ -417,6 +481,95 @@ container, and have it recall them. `first_audio_ms` must not regress by more
 than 200 ms versus Phase 2. That includes the turn right after a distillation
 or compaction, which is the turn that would expose a missing cache warm.
 
+**Status, 2026-12-22: built, and passing on the PC against the real Gemma.**
+The PC has the same GGUF file the NAS runs and a `llama-server` (from Ollama),
+so Phases 2 and 3 no longer depend on a fake. `tools/acceptance.py` holds a
+scripted eight-turn conversation, interrupts it, waits for compaction, restarts
+`patch-core`, and asks what it remembers. Run on the PC's CPU, with the flags
+of `docker/compose.yml`:
+
+| Check | Result | Target |
+|---|---|---|
+| New prompt tokens per turn, worst | 24 | 50 |
+| New prompt tokens right after compaction | 12 | 50 |
+| Back to idle after `cancel` | 3 ms | 200 ms |
+| Three facts recalled after a restart, plus one old exchange | yes | yes |
+| Admits what it was never told | yes | yes |
+
+The run also passes with the Phase 0 flags (one slot), which is what the NAS
+runs today; background jobs then share the conversation's slot.
+
+Token counts carry over to the NAS, because they depend on the server and not
+on its speed. Times do not. The NAS result is below. **Still open:** real speech.
+
+Differences from the plan above:
+
+- **One background job, not two.** Distillation and compaction are the same
+  model call. Facts from a conversation that is still in the prompt gain
+  nothing from being listed as well, and adding them early would re-evaluate
+  the whole prompt.
+- **No sessions table.** The conversation simply continues after a restart.
+  Two pointers in the database say where the prompt starts and how far
+  distillation has come.
+- **A new value replaces the old one in code** ("lives in: Basel" retires
+  "lives in: Bern"). Asked to name outdated facts, Gemma never did.
+- **Episodes hold only the user's side**, at most two, at most 110 characters
+  each. PATCH's own replies are mostly reactions.
+- **Notes stay in history** with the turn they belong to. Removing them would
+  change text that is already cached.
+- **Date and time** are added when the wording asks for them. Not planned, but
+  "what day is it" is a question people ask.
+
+What the real model showed that the fake could not:
+
+- The text used to warm the cache was not a true prefix of the next prompt:
+  Gemma's template formats a trailing reply as unfinished. Fixed by rendering
+  the next turn with a placeholder and cutting there.
+- A reply does not always tokenise the way it was generated, which made some
+  turns cost 55 tokens. The cache is now warmed after every turn, while the
+  reply is still playing.
+- llama-server closes idle connections, and reusing one at that moment failed
+  the turn. Every request now opens its own.
+- "Say plainly that you don't know" made PATCH deny things it had just been
+  told. The persona now names its sources first.
+- Gemma assigns the sister's dog to the user, whatever the prompt says. This
+  is not solved. It is a limit of the model.
+
+**Result on the NAS, 2026-12-22: all checks pass**, against the unchanged
+Phase 0 container (one slot, build b13597). Speech recognition was not part of
+it, and synthesis ran on the PC.
+
+| | Target | Measured |
+|---|---|---|
+| New prompt tokens per turn | 50 | at most 24 |
+| Time to first audio, median | 3000 ms | 1536 ms |
+| Generation | 6 tok/s | 9-14 tok/s |
+| Prompt eval, 217-295 tokens cold | 40 tok/s | 73-84 tok/s |
+| First turn after compaction | - | 5.8 s |
+
+- **The first run failed** with 77 new tokens. A cache warm-up could run after
+  a reply was generated but before it was in the history, and rewound the
+  cache by one turn. A turn now holds the slot until it is committed.
+- **Prompt eval is about three times faster than in Phase 0** (27 tok/s). The
+  reason is not known; a newer llama.cpp build is the likely one.
+- **The 5.8 s are a wait, not work:** only 12 tokens were new. With one slot,
+  the turn waits until the server notices that a background job was cancelled.
+  Two slots and `--batch-size 128` in `docker/compose.yml` are meant to fix
+  this. **Still open:** measure that once the stack runs on the NAS.
+
+---
+
+## Phase 3b — Timers, reminders, web page
+
+Not in the original plan; added 2026-12-22. It needs no hardware and gives the
+daily use that Phase 7 is about. How it works is in
+[architecture.md](architecture.md#timers-reminders-and-the-web-page).
+
+**Status:** built, tested on the PC with the real Gemma.
+
+**Acceptance, open:** on the device, a reminder set by voice is spoken on time,
+stops when the button is pressed, and survives a restart of the stack.
+
 ---
 
 ## Phase 4 — The Pi as a thin client
@@ -436,6 +589,20 @@ Now the real body.
 and no keyboard. Unplug the NAS mid-sentence and the Pi recovers on its own when
 it returns. `first_audio_ms` from the Pi is within 300 ms of the laptop client;
 anything worse points at the audio path or the network.
+
+**Status, 2026-12-22: written, never run on a Pi.** `pi/` holds the client, and
+`pi/install.sh` sets up a fresh Pi OS Lite. Its logic is tested against the
+real server with a fake microphone and speaker: talking, interrupting, a slip
+of the finger, a lost connection. ALSA, GPIO and systemd are untested.
+
+- Audio goes through `arecord` and `aplay`: nothing to compile, and ALSA
+  converts the sample rate. Everything is installed with apt.
+- The microphone is always open, and the last 200 ms are sent along with the
+  button press, so the first word is not cut off. Nothing leaves the Pi while
+  the button is up.
+- "Speaking" is shown until the loudspeaker is done, not until the server is:
+  synthesis is faster than speech.
+- Wiring: the button between GPIO 17 (pin 11) and ground (pin 9).
 
 **Watch for:** USB mic sample-rate mismatches, ALSA underruns on playback, and
 Wi-Fi jitter. Use Ethernet while debugging so the network is not a variable.
@@ -464,6 +631,13 @@ ceiling. It is an ordinary framebuffer.
 5. Blinks and small idle motion, so it looks alive rather than frozen.
 6. Run the display in its own thread or process — a slow frame must never delay
    audio.
+
+**Status, 2026-12-22: written, seen only on the PC.** `pi/face.py` runs as its own
+process at 30 fps. `python -m pi.face --demo` shows it in a window. All
+measures are relative to the display's radius, so the unknown resolution does
+not matter. To force a mode: `sudo DISPLAY_MODE=480x480 pi/install.sh`, which
+sets the `video=` kernel parameter. The `hdmi_*` lines in `config.txt` named
+above are ignored by the KMS driver that current Pi OS uses.
 
 **Acceptance:** the face reacts within ~100 ms of a state change, audio timings
 are unchanged with the display running, and the display survives a reboot with no
@@ -506,9 +680,11 @@ annoying, and muting is instant and visible on the face.
 1. Compose stack on `restart: unless-stopped`, verified across a full NAS reboot.
 2. Model, voice, and persona swappable by editing config and restarting one
    container.
-3. A weekly glance at the JSONL log to catch latency drift.
+3. A weekly glance at the JSONL log to catch latency drift:
+   `tools/report.py data/turns.jsonl`.
 4. Back up `/data` — the memory database is the only irreplaceable thing in the
-   project.
+   project. `patch-core` already writes a daily copy to `data/backups/` and
+   keeps 14; that folder still has to leave the NAS's own disks.
 5. Only now: revisit reasoning tokens for hard questions, longer context, and the
    camera. None of them is cheap at the measured speeds. A few hundred reasoning
    tokens is 30+ seconds of generation, and an image is hundreds of prompt

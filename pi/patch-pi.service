@@ -1,0 +1,15 @@
+[Unit]
+Description=PATCH body (microphone, speaker, button, face)
+# It reconnects by itself, so it does not wait for the network.
+After=sound.target
+
+[Service]
+User=patch
+WorkingDirectory=/opt/patch
+EnvironmentFile=/etc/patch/pi.env
+ExecStart=/usr/bin/python3 -m pi
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target

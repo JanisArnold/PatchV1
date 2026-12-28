@@ -1,0 +1,4 @@
+# The other speech engines from the Phase 1 benchmark, same versions. Only
+# needed when PATCH_STT or PATCH_TTS names one of them.
+moonshine-voice==0.1.5
+kokoro-onnx==0.6.1

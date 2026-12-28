@@ -13,12 +13,14 @@ import asyncio
 import json
 import logging
 
+import numpy as np
 from aiohttp import web
 
+from core.background import Background
 from core.prompt import Conversation
-from core.protocol import (CAPTURE_RATE, ERROR, IDLE, LISTENING, msg,
-                           unpack_audio)
-from core.turn import Services, run_turn
+from core.protocol import (CAPTURE_RATE, ERROR, IDLE, LISTENING, SERVER_TURNS,
+                           SPEAKING, msg, pack_audio, unpack_audio)
+from core.turn import FRAME_SAMPLES, Services, run_turn
 
 log = logging.getLogger("patch.session")
 
@@ -28,20 +30,26 @@ MAX_UTTERANCE_S = 60
 
 class Session:
     def __init__(self, ws: web.WebSocketResponse, conv: Conversation,
-                 svc: Services):
+                 svc: Services, background: Background):
         self.ws, self.conv, self.svc = ws, conv, svc
+        self.background = background
         self.state = None
         self.listening: int | None = None   # turn id being recorded
         self.audio = bytearray()
         self.task: asyncio.Task | None = None
         self.task_turn: int | None = None
         self._send_lock = asyncio.Lock()
+        self._announcements = 0
+        self._audible_until = 0.0
 
     async def send(self, data: str | bytes) -> None:
         if self.ws.closed:
             return
         async with self._send_lock:
             if isinstance(data, bytes):
+                now = asyncio.get_running_loop().time()
+                self._audible_until = max(self._audible_until, now) \
+                    + len(data) / 2 / self.svc.tts.rate
                 await self.ws.send_bytes(data)
             else:
                 await self.ws.send_str(data)
@@ -60,24 +68,28 @@ class Session:
             log.warning("bad message: %.100s", raw)
             return
         if t == "utterance_start":
-            await self.abort()
+            await self._user_starts()
             self.listening, self.audio = turn, bytearray()
             await self.set_state(LISTENING)
         elif t == "utterance_end":
             if turn != self.listening:
                 return
             pcm, self.listening, self.audio = bytes(self.audio), None, bytearray()
-            self.task_turn = turn
-            self.task = asyncio.create_task(self._turn(turn, pcm))
+            self._start(turn, pcm)
+        elif t == "text" and str(m.get("text", "")).strip():
+            await self._user_starts()
+            self.listening = None
+            self._start(turn, str(m["text"]).strip()[:2000])
         elif t == "cancel":
             if turn == self.listening:
                 self.listening, self.audio = None, bytearray()
                 await self.set_state(IDLE)
+                self.background.idle()
             elif turn == self.task_turn:
                 await self.abort()
                 await self.set_state(IDLE)
-        elif t == "ping":
-            await self.send(msg("pong"))
+        elif t in ("memory", "remember", "forget"):
+            await self._memory(t, m)
         else:
             log.debug("ignored message type %r", t)
 
@@ -92,7 +104,44 @@ class Session:
 
     # --- turns ------------------------------------------------------------
 
+    @property
+    def busy(self) -> bool:
+        """Someone is talking, or can still be heard: audio is sent faster
+        than it plays."""
+        return (self.listening is not None
+                or (self.task is not None and not self.task.done())
+                or asyncio.get_running_loop().time() < self._audible_until)
+
+    async def _user_starts(self) -> None:
+        await self.abort()
+        self.background.busy()
+        if self.svc.on_user:
+            self.svc.on_user()
+
+    async def announce(self, text: str) -> None:
+        """Say something unasked. Behaves like a turn: talking over it, or
+        `cancel`, stops it."""
+        self._announcements += 1
+        turn = SERVER_TURNS + self._announcements
+        self.task_turn = turn
+        self.task = asyncio.create_task(self._announce(turn, text))
+        await asyncio.wait({self.task})
+
+    async def _announce(self, turn: int, text: str) -> None:
+        tts = self.svc.tts
+        pcm = chime(tts.rate) + await tts.synthesize(text)
+        await self.send(msg("announce", turn=turn))
+        await self.send(msg("speech_start", turn=turn, rate=tts.rate))
+        await self.set_state(SPEAKING)
+        await self.send(msg("say", turn=turn, text=text))
+        step = FRAME_SAMPLES * 2
+        for i in range(0, len(pcm), step):
+            await self.send(pack_audio(turn, pcm[i:i + step]))
+        await self.send(msg("speech_end", turn=turn))
+        await self.set_state(IDLE)
+
     async def abort(self) -> None:
+        self._audible_until = 0.0
         task, self.task, self.task_turn = self.task, None, None
         if task and not task.done():
             task.cancel()
@@ -101,13 +150,58 @@ class Session:
             except (asyncio.CancelledError, Exception):
                 pass
 
-    async def _turn(self, turn: int, pcm: bytes) -> None:
+    def _start(self, turn: int, said: bytes | str) -> None:
+        self.task_turn = turn
+        self.task = asyncio.create_task(self._turn(turn, said))
+
+    async def _turn(self, turn: int, said: bytes | str) -> None:
         try:
-            await run_turn(turn, pcm, self.conv, self.svc, self.send,
-                           self.set_state)
+            rec = await run_turn(turn, said, self.conv, self.svc, self.send,
+                                 self.set_state)
+            await self.send(msg(
+                "metrics", turn=turn, outcome=rec.outcome, stt_ms=rec.stt_ms,
+                first_audio_ms=rec.first_audio_ms, total_ms=rec.total_ms,
+                prompt_n=rec.prompt_n, cache_n=rec.cache_n,
+                tok_per_s=rec.tok_per_s))
             await self.set_state(IDLE)
         except asyncio.CancelledError:
             raise
         except Exception as e:
             log.exception("turn %d failed", turn)
             await self.set_state(ERROR, msg=f"{type(e).__name__}: {e}"[:200])
+        finally:
+            # On barge-in the new utterance marks it busy again right after.
+            self.background.idle()
+
+    # --- looking into and editing memory ----------------------------------
+
+    async def _memory(self, t: str, m: dict) -> None:
+        store = self.conv.store
+        changed = False
+        if t == "remember" and str(m.get("text", "")).strip():
+            store.pin_fact("user", "note", " ".join(str(m["text"]).split())[:200])
+            changed = True
+        elif t == "forget" and isinstance(m.get("id"), int):
+            changed = store.delete_fact(m.get("id"))
+        if changed:
+            self.conv.refresh_system()
+            if self.svc.on_prefix_change:
+                self.svc.on_prefix_change()
+        await self.send(msg(
+            "memory", summary=store.summary(),
+            facts=[{"id": f.id, "text": f.line(), "pinned": f.pinned}
+                   for f in store.facts()],
+            history=len(self.conv.history), tokens=self.conv.tokens(),
+            last_notes=self.conv.last_notes, background=self.background.status,
+            warming=self.svc.warming))
+
+
+def chime(rate: int) -> bytes:
+    """Two soft notes, so that a voice out of nowhere does not startle."""
+    notes = []
+    for hertz in (659.3, 880.0):
+        t = np.arange(int(rate * 0.28)) / rate
+        notes.append(np.sin(2 * np.pi * hertz * t) * np.exp(-t * 11)
+                     * np.minimum(1, t / 0.005))
+    quiet = np.zeros(int(rate * 0.15))
+    return (np.concatenate([*notes, quiet]) * 7000).astype("<i2").tobytes()

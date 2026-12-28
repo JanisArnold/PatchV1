@@ -1,5 +1,6 @@
 aiohttp==3.14.5
 numpy
 # Speech engines; only the configured ones are imported.
+onnx-asr[cpu,hub]==0.12.0
 faster-whisper==1.2.1
 piper-tts==1.8.0

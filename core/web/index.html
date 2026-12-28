@@ -1,0 +1,282 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PATCH</title>
+<style>
+:root {
+  color-scheme: light dark;
+  --bg: #eef2f6; --panel: #fff; --line: #d5dde6; --text: #16202c;
+  --soft: #586778; --accent: #0b6f94; --on-accent: #fff; --bad: #a33d12;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #0a0d14; --panel: #121722; --line: #252d3c; --text: #e4ebf3;
+    --soft: #93a1b3; --accent: #96e1ff; --on-accent: #06222e; --bad: #ffb054;
+  }
+}
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body {
+  margin: 0; background: var(--bg); color: var(--text);
+  font: 16px/1.5 system-ui, sans-serif;
+}
+main { max-width: 44rem; margin: 0 auto; padding: 1.5rem 1rem 4rem; }
+header { display: flex; align-items: center; gap: 1rem; margin-bottom: 1.5rem; }
+h1 { font-size: 1.35rem; margin: 0; }
+h2 { font-size: 1rem; margin: 0 0 .75rem; }
+p { margin: 0; }
+.soft { color: var(--soft); }
+.small { font-size: .875rem; }
+
+/* The device's own face, small. */
+#face {
+  flex: none; width: 4.5rem; height: 4.5rem; border-radius: 50%;
+  background: #06080e; position: relative; --ink: #5c667a;
+}
+#face i {
+  position: absolute; background: var(--ink); border-radius: 99px;
+  transition: all .15s;
+}
+#face i:nth-child(1), #face i:nth-child(2) {
+  width: 12%; height: 22%; top: 34%;
+}
+#face i:nth-child(1) { left: 28%; }
+#face i:nth-child(2) { right: 28%; }
+#face i:nth-child(3) { width: 12%; height: 3%; left: 44%; top: 69%; }
+#face[data-s=idle], #face[data-s=speaking] { --ink: #96e1ff; }
+#face[data-s=listening] { --ink: #8cffcd; box-shadow: inset 0 0 0 3px #8cffcd; }
+#face[data-s=thinking] { --ink: #beaaff; }
+#face[data-s=error] { --ink: #ffb054; }
+#face[data-s=speaking] i:nth-child(3) { height: 11%; top: 65%; }
+#face[data-s=error] i:nth-child(-n+2) { height: 7%; top: 42%; }
+#face[data-s=disconnected] i:nth-child(-n+2) { height: 3%; top: 48%; width: 16%; }
+
+section {
+  background: var(--panel); border: 1px solid var(--line);
+  border-radius: 12px; padding: 1rem 1.125rem; margin-bottom: 1rem;
+}
+form { display: flex; gap: .5rem; }
+input {
+  flex: 1; min-width: 0; font: inherit; color: inherit; background: var(--bg);
+  border: 1px solid var(--line); border-radius: 8px; padding: .55rem .75rem;
+}
+button {
+  font: inherit; border-radius: 8px; border: 1px solid transparent;
+  padding: .55rem .9rem; cursor: pointer;
+  background: var(--accent); color: var(--on-accent);
+}
+button.quiet {
+  background: none; color: var(--soft); border-color: var(--line);
+  padding: .2rem .6rem; font-size: .875rem;
+}
+button.quiet:hover { color: var(--bad); border-color: currentColor; }
+button:disabled { opacity: .5; cursor: default; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+ul { list-style: none; margin: 0; padding: 0; }
+li {
+  display: flex; justify-content: space-between; align-items: center;
+  gap: 1rem; padding: .45rem 0; border-top: 1px solid var(--line);
+}
+li:first-child { border-top: 0; padding-top: 0; }
+li span { min-width: 0; overflow-wrap: anywhere; }
+ul + form { margin-top: .75rem; }
+#answer { margin-top: .75rem; white-space: pre-line; }
+#answer:empty { display: none; }
+.turn { display: block; }
+.turn p { overflow-wrap: anywhere; }
+#problem { color: var(--bad); }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <div id="face" data-s="disconnected" aria-hidden="true"><i></i><i></i><i></i></div>
+    <div>
+      <h1>PATCH</h1>
+      <p id="status" class="soft" role="status">Connecting…</p>
+    </div>
+  </header>
+
+  <section id="login" hidden>
+    <h2>Token</h2>
+    <p class="soft small" style="margin-bottom:.75rem">The PATCH_TOKEN from compose.yml. This browser remembers it.</p>
+    <form id="login-form">
+      <input id="token" type="password" autocomplete="current-password" aria-label="Token" required>
+      <button>Open</button>
+    </form>
+  </section>
+
+  <div id="app" hidden>
+    <section>
+      <h2>Type to PATCH</h2>
+      <form id="say-form">
+        <input id="say" autocomplete="off" aria-label="Message" placeholder="The answer appears here; the device stays silent" required>
+        <button>Send</button>
+      </form>
+      <p id="answer" aria-live="polite"></p>
+    </section>
+
+    <section>
+      <h2>Timers and reminders</h2>
+      <ul id="reminders"></ul>
+    </section>
+
+    <section>
+      <h2>What PATCH knows about you</h2>
+      <ul id="facts"></ul>
+      <form id="fact-form">
+        <input id="fact" autocomplete="off" aria-label="New fact" maxlength="200" placeholder="Something it should never forget" required>
+        <button>Add</button>
+      </form>
+    </section>
+
+    <section>
+      <h2>Earlier conversations, in short</h2>
+      <p id="summary"></p>
+    </section>
+
+    <section>
+      <h2>Last turns</h2>
+      <ul id="turns"></ul>
+    </section>
+  </div>
+  <p id="problem" role="alert"></p>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+let token = "";
+try { token = localStorage.getItem("patch-token") || ""; } catch {}
+let seen = "";
+
+async function call(method, path, body) {
+  const r = await fetch(path, {
+    method,
+    headers: { Authorization: "Bearer " + token,
+               ...(body && { "Content-Type": "application/json" }) },
+    body: body && JSON.stringify(body),
+  });
+  if (r.status === 401) {
+    $("app").hidden = true; $("login").hidden = false;
+    $("status").textContent = "Locked";
+    throw new Error(token ? "That token is not right." : "");
+  }
+  if (!r.ok) throw new Error(await r.text());
+  return r;
+}
+
+function row(text, action, label, detail) {
+  const li = document.createElement("li"), span = document.createElement("span");
+  span.textContent = text;
+  if (detail) {
+    const d = document.createElement("span");
+    d.className = "soft small"; d.textContent = "  " + detail; span.append(d);
+  }
+  const b = document.createElement("button");
+  b.className = "quiet"; b.textContent = action;
+  b.setAttribute("aria-label", action + ": " + text);
+  b.onclick = () => run(async () => { b.disabled = true; await call("DELETE", label); await refresh(); });
+  li.append(span, b);
+  return li;
+}
+
+function empty(text) {
+  const li = document.createElement("li");
+  li.className = "soft"; li.textContent = text;
+  return li;
+}
+
+function fill(id, items, none) {
+  $(id).replaceChildren(...(items.length ? items : [empty(none)]));
+}
+
+function when(due, now) {
+  const left = due - now, d = new Date(due * 1000);
+  if (left < 0) return "now";
+  if (left < 3600) return "in " + Math.max(1, Math.round(left / 60)) + " min";
+  const time = d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  return d.toDateString() === new Date(now * 1000).toDateString() ? time
+    : d.toLocaleDateString([], { weekday: "short", day: "numeric", month: "short" }) + ", " + time;
+}
+
+const STATES = { disconnected: "The device is not connected", idle: "Ready",
+  listening: "Listening", thinking: "Thinking", speaking: "Speaking",
+  error: "Something went wrong in the last turn" };
+
+function show(s) {
+  $("login").hidden = true; $("app").hidden = false;
+  $("face").dataset.s = s.llama ? s.device : "error";
+  $("status").textContent = !s.llama ? "The language model is not running or still loading"
+    : STATES[s.device] + (s.background === "distilling" ? " · sorting its memory" : "");
+  // Rebuild the lists only when something changed, so that a button does not
+  // vanish under the pointer.
+  const { now, device, llama, background, ...lists } = s;
+  const key = JSON.stringify(lists) + Math.floor(now / 30);
+  if (key === seen) return;
+  seen = key;
+  fill("reminders", s.reminders.map(r => row(
+    r.kind[0].toUpperCase() + r.kind.slice(1) + (r.text ? (r.kind === "timer" ? " for the " : " ") + r.text : ""),
+    "Cancel", "/api/reminders/" + r.id, when(r.due, now))),
+    "Nothing set. Say “remind me in an hour to take a break”.");
+  fill("facts", s.facts.map(f => row(f.text.replace(/^note: /, ""), "Forget", "/api/facts/" + f.id, f.pinned ? "added by you" : "")),
+    "Nothing yet. PATCH takes notes once a conversation gets long.");
+  $("summary").textContent = s.summary || "Nothing yet.";
+  $("summary").className = s.summary ? "" : "soft";
+  fill("turns", s.turns.filter(t => t.user).map(t => {
+    const li = document.createElement("li"); li.className = "turn";
+    const you = document.createElement("p"), it = document.createElement("p"), info = document.createElement("p");
+    you.textContent = "You: " + t.user;
+    it.textContent = "PATCH: " + (t.reply || "—");
+    info.className = "soft small";
+    info.textContent = [t.ts.slice(11, 16),
+      t.first_audio_ms != null && (t.first_audio_ms / 1000).toFixed(1) + " s until it spoke",
+      t.prompt_n != null && t.prompt_n + " new tokens",
+      !["ok", "skill"].includes(t.outcome) && t.outcome].filter(Boolean).join(" · ");
+    li.append(you, it, info);
+    return li;
+  }), "Nothing since the last restart.");
+}
+
+async function refresh() { show(await (await call("GET", "/api/state")).json()); }
+
+async function run(job) {
+  try { await job(); $("problem").textContent = ""; }
+  catch (e) {
+    $("problem").textContent = e instanceof TypeError ? "PATCH cannot be reached." : e.message;
+    if (e instanceof TypeError) { $("face").dataset.s = "disconnected"; $("status").textContent = "Offline"; }
+  }
+}
+
+$("login-form").onsubmit = e => {
+  e.preventDefault(); token = $("token").value.trim();
+  try { localStorage.setItem("patch-token", token); } catch {}
+  run(refresh);
+};
+$("fact-form").onsubmit = e => {
+  e.preventDefault();
+  run(async () => { await call("POST", "/api/facts", { text: $("fact").value }); $("fact").value = ""; await refresh(); });
+};
+$("say-form").onsubmit = async e => {
+  e.preventDefault();
+  const button = e.target.querySelector("button");
+  button.disabled = true; $("answer").textContent = "…";
+  await run(async () => {
+    const reader = (await call("POST", "/api/say", { text: $("say").value })).body
+      .pipeThrough(new TextDecoderStream()).getReader();
+    $("say").value = "";
+    let text = "";
+    for (let part; !(part = await reader.read()).done;) {
+      text += part.value; $("answer").textContent = text.trim().replaceAll("\n", " ");
+    }
+    await refresh();
+  });
+  if ($("answer").textContent === "…") $("answer").textContent = "";
+  button.disabled = false; $("say").focus();
+};
+
+run(refresh);
+setInterval(() => { if (!document.hidden && $("login").hidden) run(refresh); }, 2000);
+</script>
+</body>
+</html>

@@ -13,19 +13,18 @@
 │  ┌───────────┐ │  binary    │         │   │  turn lifecycle + state machine│ │
 │  │ button    │─┘            │         │   │  prompt building + retrieval   │ │
 │  └───────────┘              │         │   │  sentence assembler            │ │
-│                             │         │   │  TTS, in-process *             │ │
+│                             │         │   │  STT and TTS                   │ │
 │  ┌───────────┐   PCM out    │         │   │  SQLite memory                 │ │
 │  │ speaker   │◀─────────────┼────ws───┼───│  background jobs + cache warm  │ │
-│  └───────────┘   binary     │         │   └───────┬───────────────┬────────┘ │
-│                             │         │           ▼               ▼          │
-│  ┌───────────┐   state      │         │      ┌─────────┐    ┌──────────┐     │
-│  │ 2.1" face │◀─────────────┼────ws───┼──    │  stt    │    │  llama   │     │
-│  └───────────┘   JSON       │         │      │ (inner) │    │ (inner)  │     │
-└─────────────────────────────┘         │      └─────────┘    └──────────┘     │
+│  └───────────┘   binary     │         │   └───────────────────────┬────────┘ │
+│                             │         │                           ▼          │
+│  ┌───────────┐   state      │         │                     ┌──────────┐     │
+│  │ 2.1" face │◀─────────────┼────ws───┼──                   │  llama   │     │
+│  └───────────┘   JSON       │         │                     │ (inner)  │     │
+└─────────────────────────────┘         │                     └──────────┘     │
         thin client                     └──────────────────────────────────────┘
-     ~300 lines, few deps                  only patch-core is reachable from the LAN
+     few dependencies                      only patch-core is reachable from the LAN
 
-  * pending the Phase 1 Piper-vs-Kokoro test; see "Containers"
 ```
 
 One WebSocket carries all three streams — audio up, audio down, state events —
@@ -58,6 +57,8 @@ after the `cancel` and gets played — the Pi must be able to drop stale frames.
 | audio chunk | binary | turn id + 16 kHz mono s16le, 20 ms frames |
 | `{"t":"utterance_end","turn":n}` | json | user stopped; transcribe and reply |
 | `{"t":"cancel","turn":n}` | json | barge-in — stop generating, drop queued audio |
+| `{"t":"text","turn":n,"text":...}` | json | a typed turn, from the dev client |
+| `{"t":"memory"}`, `remember`, `forget` | json | read or correct the memory; the answer is a `memory` message |
 
 **NAS → Pi**
 
@@ -68,6 +69,13 @@ after the `cancel` and gets played — the Pi must be able to drop stale frames.
 | audio chunk | binary | turn id + mono s16le TTS output, streamed per sentence |
 | `{"t":"speech_end","turn":n}` | json | all audio for this turn has been sent |
 | `{"t":"transcript","turn":n,"text":...}` | json | optional, for debugging and for the display |
+| `{"t":"announce","turn":n}` | json | PATCH speaks unasked; audio for this turn follows |
+| `{"t":"say","turn":n,"text":...}` | json | the sentence whose audio follows |
+| `{"t":"metrics","turn":n,...}` | json | timings and token counts of the finished turn |
+
+Turns the server starts itself, such as a due reminder, are numbered from 2³¹,
+so they cannot collide with the client's own count. The client plays audio of
+exactly one turn: the last one it started, or the last one announced.
 
 The sample rate travels in `speech_start` rather than being fixed, because it
 depends on the TTS engine — Piper voices are 22.05 kHz, Kokoro is 24 kHz — and
@@ -91,21 +99,21 @@ the queued audio is dropped. Without it, talking over PATCH feels broken.
 |---|---|---|---|
 | `patch-core` | Python 3.12 slim | the conversation, memory, TTS (probably), background jobs | **yes** — the one LAN port |
 | `llama` | `ghcr.io/ggml-org/llama.cpp:server`, pinned build tag | completions | no — internal network only |
-| `stt` | Moonshine v2 or faster-whisper, decided in Phase 1 | audio → text | no — internal network only |
 
 **Only `patch-core` publishes a port.** The Phase 0 compose file exposes 8080
 because it is a benchmark and there is no `patch-core` yet. In the real stack,
-`llama` and `stt` live on the Compose network and nothing else on the LAN can
+`llama` lives on the Compose network and nothing else on the LAN can
 reach them. This also takes care of llama-server's warning about open CORS and
 no API key.
 
-**TTS probably lives inside `patch-core`.** The widely-used Piper containers
+**TTS and STT live inside `patch-core`.** The widely-used Piper containers
 speak the Wyoming protocol rather than plain HTTP, and Piper is a small binary
 plus a voice file anyway. Calling it in-process removes a service, a protocol,
 and a network hop from the most latency-sensitive step in the turn. Kokoro is a
-heavier Python dependency but the same argument holds. STT stays a separate
-container either way, because its runtime is heavy and it gets swapped
-independently.
+heavier Python dependency but the same argument holds. STT was planned as a
+container of its own. As built, it is one more in-process engine chosen by
+`PATCH_STT`; `http:` still allows a separate service if its runtime turns out
+to be too heavy.
 
 ## Where the time goes
 
@@ -184,7 +192,8 @@ change, and then only during idle time (see rule 4).
 classified turns by memory cues ("remember", "what did I say", "last time")
 before retrieving anything. Keep that. Most turns then add zero volatile tokens,
 and the ones that do pay for a tight block — a few dozen tokens, not a few
-hundred. It sits at the tail, so it never invalidates the history above it.
+hundred. It sits at the tail, so it never invalidates the history above it,
+and it stays there: removing it later would change text already in the cache.
 
 **Rewinding needs `--swa-full`.** Gemma uses sliding-window attention, and by
 default the server keeps only a window's worth of those layers' cache. The
@@ -247,16 +256,30 @@ finishes. On `utterance_start`, `patch-core` aborts any running background
 request (closing the streaming connection stops it server-side) and retries it
 at the next idle.
 
+An abort is only noticed between two batches of prompt evaluation, so the
+server runs with `--batch-size 128`. With the default of 2048, a job of 1,000
+tokens could block the user's turn for its full evaluation time.
+
+A server with a single slot, such as the Phase 0 container, still works:
+`patch-core` asks for the number of slots and lets background jobs share slot 0,
+then warms it again.
+
 ### 4. Idle time is for warming the cache
 
 Compaction, fact updates, and the first turn after a restart all change the
 stable part of the prompt. So none of them may be paid for on a user's turn.
-After any such change, `patch-core` immediately sends the new prompt prefix to
+After any such change, and after every turn, `patch-core` sends the new prompt prefix to
 slot 0 with no generation (`n_predict: 0`). Slot 0 then already holds it when the
 user next speaks. After a NAS reboot, the same warm-up runs as soon as `llama`
 passes its health check.
 
 The goal is that **a user turn only ever pays for the user's own message.**
+
+Two details matter. The text to warm is made by rendering the *next* turn with
+a placeholder message and cutting there, because templates format a trailing
+reply differently from one in the middle. And turns and warm-ups take turns
+through a lock: a warm-up that ran late, with the prompt from before a turn,
+would roll the cache back.
 
 ### 5. Measure it on every turn
 
@@ -311,6 +334,24 @@ llama.cpp repacking weights at load time — find out which. It matters because:
 If the NVMe slots are configured as a cache rather than a storage pool, consider
 giving PATCH a small NVMe volume of its own for models and the database.
 
+## Timers, reminders, and the web page
+
+Every transcript goes to `reminders.handle` before the language model sees it.
+If it is a command, code does the work and phrases the answer, and the model
+is not asked. The alternative, letting the model call a tool, would cost prompt
+tokens on every turn, and a 2B model gets times wrong. Tested against the real
+model, it also promised reminders it had no way of setting, even when the
+persona forbade it.
+
+Reminders live in the database and survive restarts. One is spoken only when
+a client is connected and nobody is talking. The server knows how much audio it
+has sent, so it also waits until the last reply has been heard to its end.
+
+The web page is served by `patch-core` on the same port, and its API needs the
+same token. It loads nothing from elsewhere. There is no TLS: like the
+WebSocket, it is meant for the home network and must not be forwarded to the
+internet.
+
 ## Failure behaviour
 
 | Failure | Behaviour |
@@ -326,29 +367,33 @@ giving PATCH a small NVMe volume of its own for models and the database.
 The database lives only on the NAS. The Pi holds nothing worth backing up,
 which means reflashing it is a non-event.
 
-## Repository layout to build toward
+## Repository layout
 
 ```
 docker/
+  compose.yml               the real stack: patch-core and llama
   compose.phase0.yml        benchmark: llama alone, port exposed
-  compose.yml               the real stack: patch-core, llama, stt
   patch-core/Dockerfile
+  bench/, speech/           the Phase 0 and Phase 1 benchmarks
   models/README.md          which model files to fetch, and how
-core/                       the NAS application (Python)
-  server.py                 websocket server, connection lifecycle, auth
+core/                       the NAS application
+  server.py                 websocket server, auth, cache warming
   session.py                one connected client, its state machine
   turn.py                   the turn: transcribe → prompt → stream → speak
-  prompt.py                 volatility-ordered prompt assembly, compaction
+  prompt.py                 volatility-ordered prompt, compaction
+  reminders.py, when.py     timers and reminders; spoken times
+  web/                      the page on the same port
+  background.py             idle gate, interruptible jobs, daily backup
   streaming.py              token → sentence assembler
-  background.py             idle gate, preemptible jobs, cache warming
-  memory/                   SQLite store, FTS5 retrieval, distillation
-  services/                 clients for llama and stt; TTS engine
-  config.py
-pi/                         the thin client (Python)
-  client.py                 websocket, audio in, audio out, stale-frame drop
-  display.py                the face
-  install.sh                everything a fresh Pi OS Lite image needs
-docs/
+  protocol.py               the wire format; the only file the Pi shares
+  memory/                   SQLite store, recall, distillation
+  services/                 llama client, STT and TTS engines
+  persona.md, config.py
+pi/                         the thin client
+  client.py                 connection and push-to-talk
+  audio.py, face.py         arecord/aplay, the display
+  install.sh                everything a fresh Pi OS Lite needs
+tools/                      dev client, acceptance run, deploy, report
 tests/
 ```
 
