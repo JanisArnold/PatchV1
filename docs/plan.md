@@ -607,10 +607,12 @@ and no keyboard. Unplug the NAS mid-sentence and the Pi recovers on its own when
 it returns. `first_audio_ms` from the Pi is within 300 ms of the laptop client;
 anything worse points at the audio path or the network.
 
-**Status, 2026-12-22: written, never run on a Pi.** `pi/` holds the client, and
+**Status, 2026-12-28: voice works on the Pi 4, hands-free.** Recognition is
+weaker than on the PC; the cheap USB microphone is the suspect, not yet proven.
+The button is untested, and Janis does not plan one. `pi/` holds the client, and
 `pi/install.sh` sets up a fresh Pi OS Lite. Its logic is tested against the
 real server with a fake microphone and speaker: talking, interrupting, a slip
-of the finger, a lost connection. ALSA, GPIO and systemd are untested.
+of the finger, a lost connection.
 
 - Audio goes through `arecord` and `aplay`: nothing to compile, and ALSA
   converts the sample rate. Everything is installed with apt.
@@ -632,7 +634,8 @@ Wi-Fi jitter. Use Ethernet while debugging so the network is not a variable.
 glowing amber pixel chevron "^" in a dark round lens. The body around it is
 planned as an off-white, angular 3D-printed head with an olive lens ring and
 side covers, an antenna with orange bands, a tilting neck on a dark base, and
-the lettering "PATCH SCOUT". The head does not move, and there is no button.
+the lettering "PATCH SCOUT". The lens sits a little left of the middle, seen from
+the front. The head does not move, and there is no button.
 
 | State | The eye |
 |---|---|
@@ -665,7 +668,9 @@ ceiling. It is an ordinary framebuffer.
 6. Run the display in its own thread or process — a slow frame must never delay
    audio.
 
-**Status, 2026-12-22: written, seen only on the PC.** `pi/face.py` runs as its own
+**Status, 2026-12-28: works on the round 480x480 display.** It is drawn straight
+into `/dev/fb0`: the first version, through pygame's KMSDRM, left the boot text
+on the display. KMSDRM remains the fallback. `pi/face.py` runs as its own
 process at 30 fps. `python -m pi.face --demo` shows it in a window. All
 measures are relative to the display's radius, so the unknown resolution does
 not matter. To force a mode: `sudo DISPLAY_MODE=480x480 pi/install.sh`, which
@@ -696,7 +701,11 @@ wake-word model, and the microphone is ignored while PATCH speaks.
   of 54 sentences without it woke PATCH. The misses ("He patch") now count too.
 - A 80-second scene in real time with the real model went right throughout:
   other people talking, name, follow-up, name alone, timer, "just listen".
-- **Open:** a real voice, a real room, the NAS. A television inside the
+- **First try with a real voice on the NAS, the same day:** it works, including
+  a story of nearly two minutes. The name only counted after a pause, which
+  was annoying, and phrases behind an "um, okay, so" were missed. Both are
+  changed since; not yet tried on the NAS.
+- **Open:** a television inside the
   8 seconds after a reply will be taken for an answer.
 - **Open:** a mute control, and interrupting by voice.
 

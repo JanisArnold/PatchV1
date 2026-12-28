@@ -7,6 +7,9 @@ After=sound.target
 User=patch
 WorkingDirectory=/opt/patch
 EnvironmentFile=/etc/patch/pi.env
+# Clear the boot messages from the display and stop the cursor blinking. The +
+# runs it as root, the - means that PATCH also starts without it.
+ExecStartPre=-+/bin/sh -c 'TERM=linux setterm --clear all --cursor off --blank 0 > /dev/tty1'
 ExecStart=/usr/bin/python3 -m pi
 Restart=always
 RestartSec=3

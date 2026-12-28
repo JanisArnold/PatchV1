@@ -100,7 +100,7 @@ text, and the device stays silent.
 | Phase 2: conversation | **Passes with the NAS as brain** (typed; not yet with speech recognition) |
 | Phase 3: memory | **Passes with the NAS as brain** |
 | Timers, reminders, web page | Work on the PC |
-| Phase 4: the Pi | Written and tested with fake sound hardware; **never run on a Pi** |
+| Phase 4: the Pi | Runs on the Pi 4: hands-free voice and the eye on the round display. Recognition is weaker with the cheap USB microphone |
 | Phase 5: the face | Drawn and running on the PC; never seen on the round display |
 | Phase 6: hands-free | Works on the PC; not yet with a real voice on the NAS |
 
@@ -148,8 +148,7 @@ create a new project from that file. If your Container Manager cannot build
 images, that is the first thing to tell me. To type to it from the PC:
 `tools/devclient.py --url ws://<NAS-IP>:8765/ws --token <your secret>`.
 
-**6. Build the body:** Pi OS Lite, microphone, speaker, and a button between
-pins 9 and 11. Then `sudo pi/install.sh`, and fill in `/etc/patch/pi.env`.
+**6. Set up the Raspberry Pi:** step by step in [pi-setup.md](pi-setup.md).
 
 ## Decisions that are yours
 

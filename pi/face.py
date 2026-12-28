@@ -17,8 +17,10 @@ import argparse
 import math
 import os
 import random
+import sys
 import time
 from dataclasses import dataclass, replace
+from pathlib import Path
 
 FPS = 30
 GRID = 48
@@ -190,22 +192,78 @@ class Face:
         return True
 
 
+class Framebuffer:
+    """The screen memory the Pi's text console uses. If boot messages can be
+    seen on the display, this works: no desktop, OpenGL or DRM needed."""
+
+    def __init__(self, device: str = "/dev/fb0",
+                 info: str = "/sys/class/graphics/fb0"):
+        import pygame
+
+        def read(name):
+            return Path(info, name).read_text().strip()
+        width, height = map(int, read("virtual_size").split(","))
+        bits, self.stride = int(read("bits_per_pixel")), int(read("stride"))
+        masks = {16: (0xF800, 0x07E0, 0x001F, 0),
+                 32: (0xFF0000, 0x00FF00, 0x0000FF, 0)}
+        if bits not in masks:
+            raise OSError(f"{device} has {bits} bits per pixel")
+        self.native = pygame.Surface((width, height), 0, bits, masks[bits])
+        self.canvas = pygame.Surface((width, height), 0, 32)
+        self.row = width * bits // 8
+        self.file = open(device, "r+b", buffering=0)
+
+    def show(self) -> None:
+        self.native.blit(self.canvas, (0, 0))
+        data, pitch = self.native.get_buffer().raw, self.native.get_pitch()
+        if pitch != self.stride:
+            data = b"".join(
+                data[y:y + self.row].ljust(self.stride, b"\0")
+                for y in range(0, len(data), pitch))
+        self.file.seek(0)
+        self.file.write(data)
+
+
+class Window:
+    """A window on the PC; on a Pi without a framebuffer, the full screen."""
+
+    def __init__(self, size: int | None):
+        import pygame
+        if size is None:
+            os.environ.setdefault("SDL_VIDEODRIVER", "kmsdrm")
+        # Only the display: initialising pygame's sound would grab the speaker.
+        pygame.display.init()
+        self.canvas = (pygame.display.set_mode((size, size)) if size else
+                       pygame.display.set_mode((0, 0), pygame.FULLSCREEN))
+        if size is None:
+            pygame.mouse.set_visible(False)
+
+    def show(self) -> None:
+        import pygame
+        pygame.display.flip()
+
+
+def open_screen(window: int | None):
+    if window is None:
+        try:
+            screen = Framebuffer()
+            print("display: framebuffer", screen.canvas.get_size(),
+                  file=sys.stderr, flush=True)
+            return screen
+        except OSError as e:
+            print(f"display: no framebuffer ({e}); trying DRM",
+                  file=sys.stderr, flush=True)
+    return Window(window)
+
+
 def run(pipe, fps: int = FPS, window: int | None = None) -> None:
     """The display process. `pipe` delivers (state, level); its other end
     closing means the client is gone."""
     import pygame
-    if window is None:
-        os.environ.setdefault("SDL_VIDEODRIVER", "kmsdrm")
-    # Only the display: initialising pygame's sound would grab the speaker.
-    pygame.display.init()
-    if window:
-        screen = pygame.display.set_mode((window, window))
-    else:
-        screen = pygame.display.set_mode((0, 0), pygame.FULLSCREEN)
-        pygame.mouse.set_visible(False)
+    screen = open_screen(window)
     clock, face = pygame.time.Clock(), Face()
     state, level = "disconnected", 0.0
-    start = time.monotonic()
+    start = shown = time.monotonic()
     while True:
         dt = clock.tick(fps) / 1000
         try:
@@ -213,12 +271,16 @@ def run(pipe, fps: int = FPS, window: int | None = None) -> None:
                 state, level = pipe.recv()
         except (EOFError, OSError):
             return
-        if any(e.type == pygame.QUIT for e in pygame.event.get()):
+        if window and any(e.type == pygame.QUIT for e in pygame.event.get()):
             return
-        t = time.monotonic() - start
-        face.step(state, level, t, dt)
-        if face.draw(screen, state, t):
-            pygame.display.flip()
+        now = time.monotonic()
+        face.step(state, level, now - start, dt)
+        # Once a second in any case, to wipe away stray console text.
+        if now - shown > 1:
+            face.drawn = None
+        if face.draw(screen.canvas, state, now - start):
+            screen.show()
+            shown = now
 
 
 def preview(path: str, size: int = 240) -> None:

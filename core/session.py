@@ -189,7 +189,7 @@ class Session:
         if listen:
             self.mic.dictate(text[listen.end():])
             await self.set_state(LISTENING)
-        elif not text.strip() or NEVER_MIND.match(text):
+        elif not text.strip() or (not dictated and NEVER_MIND.match(text)):
             await self.set_state(IDLE)
             self.background.idle()
         else:

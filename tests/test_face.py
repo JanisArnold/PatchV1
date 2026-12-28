@@ -1,7 +1,9 @@
 """The eye's shapes, without a display."""
+import tempfile
 import unittest
+from pathlib import Path
 
-from pi.face import FPS, GRID, POSES, Face
+from pi.face import FPS, GRID, POSES, Face, Framebuffer
 
 
 def settle(state, level=0.0, seconds=1.0):
@@ -47,3 +49,29 @@ class EyeTests(unittest.TestCase):
                 self.assertLess(((col - GRID / 2) ** 2
                                  + (row - GRID / 2) ** 2) ** 0.5,
                                 0.8 * GRID / 2, state)
+
+
+class FramebufferTests(unittest.TestCase):
+    def check(self, bits, stride, pixel):
+        """A red dot at (3, 2) has to land on the right bytes."""
+        with tempfile.TemporaryDirectory() as d:
+            Path(d, "virtual_size").write_text("480,480\n")
+            Path(d, "bits_per_pixel").write_text(f"{bits}\n")
+            Path(d, "stride").write_text(f"{stride}\n")
+            Path(d, "fb0").write_bytes(b"\xff" * stride * 480)
+            screen = Framebuffer(str(Path(d, "fb0")), d)
+            screen.canvas.fill((0, 0, 0))
+            screen.canvas.set_at((3, 2), (255, 0, 0))
+            screen.show()
+            screen.file.close()
+            data = Path(d, "fb0").read_bytes()
+        self.assertEqual(len(data), stride * 480)
+        at = 2 * stride + 3 * len(pixel)
+        self.assertEqual(data[at:at + len(pixel)][:3], pixel[:3])
+        self.assertEqual(sum(data[:at]), 0)
+
+    def test_16_bit(self):
+        self.check(16, 960, b"\x00\xf8")
+
+    def test_32_bit_with_padding(self):
+        self.check(32, 2048, b"\x00\x00\xff\x00")

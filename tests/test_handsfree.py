@@ -110,12 +110,44 @@ class HandsFreeTests(unittest.IsolatedAsyncioTestCase):
         await self.play(3, 1.2)
         self.assertEqual(await self.answer(), "I went out. Then it rained")
 
+    async def test_name_in_the_middle_of_talking(self):
+        await self.boot("I think it works like this", "so let us see",
+                        "hey Patch, how's the weather?")
+        for n in (0, 1, 0, 1):
+            await self.play(n)
+        self.assertEqual(self.asked(), [])
+        await self.play(2, 1.3)
+        self.assertEqual(await self.answer(), "How's the weather?")
+
     async def test_never_mind_ends_it_silently(self):
         await self.boot("Hey Patch, never mind.")
         await self.play(0.3, 0, 1.3, 0.5)
         await asyncio.sleep(0.1)
         self.assertEqual(self.asked(), [])
         self.assertEqual(self.server.session.state, "idle")
+
+
+class PhraseTests(unittest.TestCase):
+    def test_phrases_as_people_really_say_them(self):
+        for text, rest in [
+                ("Okay, so um just listen for now. Um", ""),
+                ("Can you just listen? I was at the lake", "I was at the lake"),
+                ("I just listen to music", None),
+                ("Listen, I tell you what", None)]:
+            m = handsfree.JUST_LISTEN.match(text)
+            self.assertEqual(m and text[m.end():], rest, text)
+        for text, ends in [
+                ("Um wait, wait, wait. Wasn't there like a command? Ah, I have "
+                 "to say it in the beginning. Um okay, never mind, never mind.",
+                 True),
+                ("Um, stop.", True), ("Never mind the rain, was it fun?", False),
+                ("Stop the timer", False)]:
+            self.assertEqual(bool(handsfree.NEVER_MIND.match(text)), ends, text)
+        self.assertEqual(
+            handsfree.without_call("Let's try again. Hey, Patch, how are you?"),
+            "How are you?")
+        story = "So the hey patch command kind of works"
+        self.assertEqual(handsfree.without_name(story), story)
 
 
 if __name__ == "__main__":

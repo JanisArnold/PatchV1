@@ -272,11 +272,11 @@ history leaves the prompt first; it is still summarised later.
 
 With an open microphone the client streams everything to `patch-core`, and
 `core/handsfree.py` decides there what is meant for PATCH. Silero's detector
-finds speech (0.2 ms per 32 ms of sound). When speech starts, Parakeet
-transcribes its first 1.8 seconds at most, and unless that begins with PATCH's
-name the recording is dropped: not stored, not logged, not shown to the model.
-No wake word had to be trained. Each sentence spoken in the room costs one
-short transcription.
+finds speech (0.2 ms per 32 ms of sound). While somebody speaks, Parakeet
+transcribes the last few seconds at every pause, after 1.8 seconds and then
+every 2.5, and unless PATCH's name was called the recording is dropped: not
+stored, not logged, not shown to the model. No wake word had to be trained. The
+price is that a television keeps the NAS lightly busy.
 
 A pause of 1.0 s ends a question, 1.6 s a longer story. After PATCH has spoken,
 an answer needs no name for 8 seconds. "Just listen" switches pauses off until
