@@ -35,6 +35,8 @@ CHARS_PER_TOKEN = 4
 TOKENS_PER_MESSAGE = 5
 
 MAX_CORE_FACTS = 12
+# Of the model's 4096, minus the reply and a margin for the rough estimate.
+MAX_PROMPT = 3500
 
 
 def estimate_tokens(text: str) -> int:
@@ -90,14 +92,29 @@ class Conversation:
             parts.append("Your earlier conversations, in short:\n" + summary)
         self.system = "\n\n".join(parts)
 
-    def prepare(self, user_text: str, now: datetime | None = None) -> str:
-        """The user's message as it will be sent, with notes if it needs any."""
+    def make_room(self, text: str) -> None:
+        """Drop old history if a very long message would not fit otherwise.
+        It stays queued for the distiller."""
+        need = estimate_tokens(text) + TOKENS_PER_MESSAGE
+        while self.history and self.tokens() + need > MAX_PROMPT:
+            if len(self.history) > 1:
+                self._drop_through(self._halfway())
+            else:
+                last, self.history = self.history[0].id, []
+                self.store.set_prompt_from(last + 1)
+
+    def prepare(self, user_text: str, now: datetime | None = None,
+                notes_after: bool = False) -> str:
+        """The user's message as it will be sent, with notes if it needs any.
+        `notes_after`: the model has already read the start of the message, so
+        nothing may be put in front of it."""
+        self.make_room(user_text)
         now = now or datetime.now()
         self.last_notes = notes_for(user_text, self.store, now)
         said, self._announced = self._announced, None
         if said and (now - said[0]).total_seconds() < 300:
             self.last_notes.insert(0, f'A moment ago you said: "{said[1]}"')
-        return with_notes(user_text, self.last_notes)
+        return with_notes(user_text, self.last_notes, notes_after)
 
     def announced(self, text: str) -> None:
         self._announced = datetime.now(), text

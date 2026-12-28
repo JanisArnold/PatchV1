@@ -6,7 +6,9 @@ settings from /etc/patch/pi.env.
     PATCH_MIC           ALSA capture device, from `arecord -L`
     PATCH_SPEAKER       ALSA playback device, from `aplay -L`
     PATCH_BUTTON_PIN    BCM number of the button's GPIO; the button connects
-                        it to ground. "enter" uses the Enter key instead
+                        it to ground. "enter" uses the Enter key instead,
+                        "none" means there is no button
+    PATCH_HANDS_FREE    0 closes the microphone except for the button
     PATCH_FACE          0 runs without a display
 """
 from __future__ import annotations
@@ -25,6 +27,8 @@ log = logging.getLogger("patch")
 
 
 def connect_button(pin: str, client: Client):
+    if pin == "none":
+        return None
     loop = asyncio.get_running_loop()
     if pin != "enter":
         from gpiozero import Button
@@ -81,8 +85,9 @@ async def main() -> None:
         sys.exit("PATCH_URL is not set, e.g. ws://192.168.1.20:8765/ws")
     mic = Mic(env("PATCH_MIC", "default"))
     client = Client(url, env("PATCH_TOKEN", ""), mic,
-                    Speaker(env("PATCH_SPEAKER", "default")))
-    button = connect_button(env("PATCH_BUTTON_PIN", "17"), client)  # noqa: F841
+                    Speaker(env("PATCH_SPEAKER", "default")),
+                    hands_free=env("PATCH_HANDS_FREE", "1") != "0")
+    button = connect_button(env("PATCH_BUTTON_PIN", "none"), client)  # noqa: F841
     jobs = [client.run(), mic.run()]
     if env("PATCH_FACE", "1") != "0":
         jobs.append(drive_face(client))

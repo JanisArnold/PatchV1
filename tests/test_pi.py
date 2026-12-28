@@ -83,9 +83,9 @@ class PiClientTests(unittest.IsolatedAsyncioTestCase):
     async def test_preroll_is_sent_first(self):
         await self.boot()
         self.client.press()
-        await self.until(lambda: len(self.server.session.audio)
+        await self.until(lambda: self.server.session.ear and self.server.session.ear.samples * 2
                          >= 10 * FRAME_BYTES)
-        self.assertEqual(self.server.session.audio[:2], b"\1\0")
+        self.assertEqual(bytes(self.server.session.ear._rest[:2]), b"\1\0")
         self.client.release()
 
     async def test_slip_of_the_finger_is_ignored(self):

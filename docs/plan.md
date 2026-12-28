@@ -628,6 +628,22 @@ Wi-Fi jitter. Use Ethernet while debugging so the network is not a variable.
 
 ## Phase 5 — The face
 
+**The look, decided by Janis on 2026-12-28:** not a face but **one eye**, a
+glowing amber pixel chevron "^" in a dark round lens. The body around it is
+planned as an off-white, angular 3D-printed head with an olive lens ring and
+side covers, an antenna with orange bands, a tilting neck on a dark base, and
+the lettering "PATCH SCOUT". The head does not move, and there is no button.
+
+| State | The eye |
+|---|---|
+| idle | "^", breathing, glancing around, blinking |
+| listening | opens into a full triangle that grows with your voice |
+| thinking | a light runs round the triangle |
+| speaking | "^" that stretches with its own voice |
+| error | red-orange, upside down |
+| disconnected | shut: a dim line |
+
+
 The panel is a cheap AliExpress round LCD on an HDMI driver board, which is the
 easy case: no vendor kernel module, no device-tree overlay, no SPI bandwidth
 ceiling. It is an ordinary framebuffer.
@@ -668,7 +684,23 @@ eats a core. Cap it at 30 fps; the face does not need more.
 
 ## Phase 6 — Hands-free
 
-Only after push-to-talk has been genuinely comfortable for a while.
+**Moved forward on 2026-12-28:** Janis has no button and does not want one, and
+chose the name ("Hey PATCH") over reacting to everything.
+
+**Status: built, works on the PC** (`core/handsfree.py`, described in
+[architecture.md](architecture.md#hands-free)). It differs from the plan below:
+the Pi streams all sound to the NAS, Parakeet recognises the name instead of a
+wake-word model, and the microphone is ignored while PATCH speaks.
+
+- 18 synthetic voices: the name was recognised in 50 of 54 sentences, and none
+  of 54 sentences without it woke PATCH. The misses ("He patch") now count too.
+- A 80-second scene in real time with the real model went right throughout:
+  other people talking, name, follow-up, name alone, timer, "just listen".
+- **Open:** a real voice, a real room, the NAS. A television inside the
+  8 seconds after a reply will be taken for an answer.
+- **Open:** a mute control, and interrupting by voice.
+
+The original plan:
 
 1. **Echo first.** With push-to-talk, the mic is only live while the button is
    held. With an open mic it hears PATCH's own voice from the speaker, and

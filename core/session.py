@@ -17,15 +17,17 @@ import numpy as np
 from aiohttp import web
 
 from core.background import Background
+from core.handsfree import JUST_LISTEN, NEVER_MIND, HandsFree
+from core.listen import Listener
 from core.prompt import Conversation
-from core.protocol import (CAPTURE_RATE, ERROR, IDLE, LISTENING, SERVER_TURNS,
-                           SPEAKING, msg, pack_audio, unpack_audio)
+from core.protocol import (ERROR, IDLE, LISTENING, OPEN_MIC,
+                           SERVER_TURNS, SPEAKING, THINKING, msg, pack_audio, unpack_audio)
 from core.turn import FRAME_SAMPLES, Services, run_turn
 
 log = logging.getLogger("patch.session")
 
-# Push-to-talk caps an utterance well before this; it guards memory.
-MAX_UTTERANCE_S = 60
+# The loudspeaker finishes a little later than the arithmetic says.
+ECHO_S = 0.5
 
 
 class Session:
@@ -35,12 +37,15 @@ class Session:
         self.background = background
         self.state = None
         self.listening: int | None = None   # turn id being recorded
-        self.audio = bytearray()
+        self.ear: Listener | None = None    # what is being recorded
         self.task: asyncio.Task | None = None
         self.task_turn: int | None = None
         self._send_lock = asyncio.Lock()
         self._announcements = 0
         self._audible_until = 0.0
+        self._spoke = False
+        self.mic: HandsFree | None = None   # for a client with an open one
+        self._shown: set[asyncio.Task] = set()
 
     async def send(self, data: str | bytes) -> None:
         if self.ws.closed:
@@ -50,6 +55,7 @@ class Session:
                 now = asyncio.get_running_loop().time()
                 self._audible_until = max(self._audible_until, now) \
                     + len(data) / 2 / self.svc.tts.rate
+                self._spoke = True
                 await self.ws.send_bytes(data)
             else:
                 await self.ws.send_str(data)
@@ -69,25 +75,31 @@ class Session:
             return
         if t == "utterance_start":
             await self._user_starts()
-            self.listening, self.audio = turn, bytearray()
+            self._stop_listening()
+            self.listening = turn
+            self.ear = Listener(self.svc.stt, self.read_ahead)
             await self.set_state(LISTENING)
         elif t == "utterance_end":
             if turn != self.listening:
                 return
-            pcm, self.listening, self.audio = bytes(self.audio), None, bytearray()
-            self._start(turn, pcm)
+            ear, self.listening, self.ear = self.ear, None, None
+            self._start(turn, ear)
         elif t == "text" and str(m.get("text", "")).strip():
             await self._user_starts()
-            self.listening = None
+            self._stop_listening()
             self._start(turn, str(m["text"]).strip()[:2000])
         elif t == "cancel":
             if turn == self.listening:
-                self.listening, self.audio = None, bytearray()
+                self._stop_listening()
                 await self.set_state(IDLE)
                 self.background.idle()
             elif turn == self.task_turn:
                 await self.abort()
                 await self.set_state(IDLE)
+        elif t == "mic":
+            wanted = bool(m.get("open")) and self.svc.make_vad
+            self.mic = HandsFree(self, self.svc.stt, self.svc.make_vad()) \
+                if wanted else None
         elif t in ("memory", "remember", "forget"):
             await self._memory(t, m)
         else:
@@ -98,9 +110,26 @@ class Session:
             turn, pcm = unpack_audio(frame)
         except ValueError:
             return
-        if turn == self.listening and \
-                len(self.audio) < MAX_UTTERANCE_S * CAPTURE_RATE * 2:
-            self.audio += pcm
+        if turn == OPEN_MIC and self.mic:
+            self.mic.feed(pcm)
+        elif self.ear and turn == self.listening:
+            self.ear.feed(pcm)
+
+    def _stop_listening(self) -> None:
+        if self.ear:
+            self.ear.cancel()
+        self.listening, self.ear = None, None
+
+    async def read_ahead(self, text: str) -> None:
+        """Let the model read what was said so far, so that after a long
+        utterance only its end is new."""
+        self.conv.make_room(text)
+        try:
+            async with self.svc.slot:
+                await self.svc.llama.warm(await self.svc.llama.render_partial(
+                    self.conv.messages(text)))
+        except Exception as e:  # only a head start; the turn will notice
+            log.warning("reading ahead failed: %s", e)
 
     # --- turns ------------------------------------------------------------
 
@@ -109,10 +138,67 @@ class Session:
         """Someone is talking, or can still be heard: audio is sent faster
         than it plays."""
         return (self.listening is not None
+                or (self.mic is not None and self.mic.engaged)
                 or (self.task is not None and not self.task.done())
                 or asyncio.get_running_loop().time() < self._audible_until)
 
+    # --- the open microphone (core/handsfree.py) --------------------------
+
+    def deaf(self) -> bool:
+        """The microphone would hear a button press or PATCH itself."""
+        return (self.listening is not None
+                or (self.task is not None and not self.task.done())
+                or asyncio.get_running_loop().time()
+                < self._audible_until + ECHO_S)
+
+    def has_spoken(self) -> bool:
+        """Since the last time this was asked."""
+        spoke, self._spoke = self._spoke, False
+        return spoke
+
+    def show_listening(self, yes: bool) -> None:
+        if yes and self.mic.engaged:
+            self.background.busy()
+            if self.svc.on_user:
+                self.svc.on_user()
+        if (self.state == LISTENING) != yes:
+            task = asyncio.create_task(
+                self.set_state(LISTENING if yes else IDLE))
+            self._shown.add(task)
+            task.add_done_callback(self._shown.discard)
+
+    def heard(self, ear: Listener, dictated: bool) -> None:
+        self._announcements += 1
+        turn = SERVER_TURNS + self._announcements
+        self.task_turn = turn
+        self.task = asyncio.create_task(self._answer(turn, ear, dictated))
+
+    async def _answer(self, turn: int, ear: Listener, dictated: bool) -> None:
+        try:
+            await self.set_state(THINKING)
+            text = await ear.finish()
+        except asyncio.CancelledError:
+            ear.cancel()
+            raise
+        except Exception as e:
+            log.exception("recognition failed")
+            await self.set_state(ERROR, msg=f"{type(e).__name__}: {e}"[:200])
+            self.background.idle()
+            return
+        listen = None if dictated else JUST_LISTEN.match(text)
+        if listen:
+            self.mic.dictate(text[listen.end():])
+            await self.set_state(LISTENING)
+        elif not text.strip() or NEVER_MIND.match(text):
+            await self.set_state(IDLE)
+            self.background.idle()
+        else:
+            await self.send(msg("announce", turn=turn, by="voice"))
+            await self._turn(turn, ear)
+
     async def _user_starts(self) -> None:
+        if self.mic:
+            self.mic.wait()
         await self.abort()
         self.background.busy()
         if self.svc.on_user:
@@ -150,11 +236,11 @@ class Session:
             except (asyncio.CancelledError, Exception):
                 pass
 
-    def _start(self, turn: int, said: bytes | str) -> None:
+    def _start(self, turn: int, said: Listener | str) -> None:
         self.task_turn = turn
         self.task = asyncio.create_task(self._turn(turn, said))
 
-    async def _turn(self, turn: int, said: bytes | str) -> None:
+    async def _turn(self, turn: int, said: Listener | str) -> None:
         try:
             rec = await run_turn(turn, said, self.conv, self.svc, self.send,
                                  self.set_state)
@@ -165,6 +251,8 @@ class Session:
                 tok_per_s=rec.tok_per_s))
             await self.set_state(IDLE)
         except asyncio.CancelledError:
+            if not isinstance(said, str):
+                said.cancel()
             raise
         except Exception as e:
             log.exception("turn %d failed", turn)

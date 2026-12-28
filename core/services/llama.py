@@ -93,6 +93,12 @@ class Llama:
         text = await self.render([*messages, {"role": "user", "content": mark}])
         return text[:text.rindex(mark)]
 
+    async def render_partial(self, messages: list[dict]) -> str:
+        """Render an unfinished user message, cut where more will follow."""
+        said = messages[-1]["content"]
+        text = await self.render(messages)
+        return text[:text.rindex(said) + len(said)]
+
     async def background_slot(self) -> int:
         """The slot for background jobs: the one after the conversation's.
         A server started with --parallel 1 (the Phase 0 compose file) has no

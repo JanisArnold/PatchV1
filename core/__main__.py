@@ -15,6 +15,7 @@ from core.server import Server
 from core.services.llama import Llama
 from core.services.stt import make_stt
 from core.services.tts import make_tts
+from core.services.vad import Vad
 from core.turn import Services
 
 
@@ -46,7 +47,7 @@ def main() -> None:
     log.info("memory: %d facts, %d exchanges in the prompt",
              len(conv.store.facts()), len(conv.history))
     svc = Services(llama=Llama(cfg.llama_url, cfg.llama_slot, cfg.temperature),
-                   stt=stt, tts=tts, max_tokens=cfg.max_tokens,
+                   stt=stt, tts=tts, make_vad=Vad, max_tokens=cfg.max_tokens,
                    max_reply_s=cfg.max_reply_s,
                    log_path=cfg.data_dir / "turns.jsonl")
     log.info("llama at %s, listening on ws://%s:%d/ws", cfg.llama_url,

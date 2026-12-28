@@ -1,14 +1,15 @@
-"""The face on the round display.
+"""PATCH's eye on the round display: one glowing pixel chevron, "^".
 
 Runs as its own process, so a slow frame can never delay audio. It is told the
 state and a loudness and works out everything else, including blinking, itself.
 
-    python -m pi.face --preview faces.png     all states side by side
+    python -m pi.face --preview eye.png       every state, five moments each
     python -m pi.face --demo                  cycle through them in a window
 
-Everything is measured in units of the display's radius from its centre, so
-any resolution works, and nothing important is drawn outside a circle of
-0.8: the panel's corners do not exist.
+The eye is one triangle whose measures change: flat is shut, "^" is awake,
+with its base drawn it is wide open, upside down it is unhappy. It is drawn on
+a coarse grid of GRID x GRID cells across the display, so any resolution
+works, and stays near the middle: the panel's corners do not exist.
 """
 from __future__ import annotations
 
@@ -20,38 +21,37 @@ import time
 from dataclasses import dataclass, replace
 
 FPS = 30
-BACKGROUND = (6, 8, 14)
-CALM, WARM, GREY = (150, 225, 255), (255, 176, 84), (92, 102, 122)
-MINT, VIOLET = (140, 255, 205), (190, 170, 255)
+GRID = 48
+BACKGROUND = (9, 8, 7)
+AMBER = (255, 158, 36)
+EMBER = (200, 70, 6)       # what dim cells fade towards, like a cooling wire
+HOT = (255, 238, 150)      # the middle of the stroke
+RED = (255, 74, 28)
 
 
 @dataclass
 class Pose:
-    """Everything a state decides. Poses are blended, never switched."""
-    colour: tuple = CALM
-    eye_w: float = 0.24
-    eye_h: float = 0.42
-    eye_y: float = -0.10
+    """Everything a state decides, in cells. Poses are blended, never
+    switched, which is what makes the eye open and shut."""
+    width: float = 9.0     # from the middle to a lower corner
+    height: float = 9.0    # negative: upside down
+    stroke: float = 1.7    # half the thickness of the line
+    base: float = 0.0      # 0 to 1: how much of the triangle's base is there
+    light: float = 1.0
+    red: float = 0.0
+    chase: float = 0.0     # a light running round the triangle
     look_x: float = 0.0
     look_y: float = 0.0
-    mouth_w: float = 0.22
-    mouth_h: float = 0.045
-    ring: float = 0.0      # brightness of the rim
-    dots: float = 0.0      # brightness of the three thinking dots
 
 
 POSES = {
     "idle": Pose(),
-    "listening": Pose(colour=MINT, eye_w=0.27, eye_h=0.50, mouth_w=0.12,
-                      ring=1.0),
-    "thinking": Pose(colour=VIOLET, eye_h=0.34, look_y=-0.08, mouth_w=0.0,
-                     mouth_h=0.0, dots=1.0),
-    "speaking": Pose(eye_h=0.38, mouth_w=0.30, mouth_h=0.06),
-    "error": Pose(colour=WARM, eye_w=0.26, eye_h=0.14, mouth_w=0.30,
-                  ring=0.5),
+    "listening": Pose(width=11.0, height=17.0, base=1.0),
+    "thinking": Pose(width=9.0, height=14.0, base=1.0, chase=1.0),
+    "speaking": Pose(width=10.0, height=8.0),
+    "error": Pose(width=8.0, height=-10.0, red=1.0, light=0.9),
     # Asleep: the NAS is not there.
-    "disconnected": Pose(colour=GREY, eye_w=0.28, eye_h=0.045, eye_y=0.0,
-                         mouth_w=0.10, mouth_h=0.035),
+    "disconnected": Pose(width=7.0, height=0.0, stroke=1.0, light=0.3),
 }
 
 
@@ -61,6 +61,15 @@ def _mix(a, b, k: float):
     return a + (b - a) * k
 
 
+def _along(px, py, ax, ay, bx, by) -> tuple[float, float]:
+    """Distance from a point to the line a-b, and where on it (0 to 1)."""
+    dx, dy = bx - ax, by - ay
+    length = dx * dx + dy * dy
+    k = ((px - ax) * dx + (py - ay) * dy) / length if length else 0.0
+    k = max(0.0, min(1.0, k))
+    return math.hypot(px - ax - k * dx, py - ay - k * dy), k
+
+
 class Face:
     def __init__(self, seed: int | None = None):
         self.random = random.Random(seed)
@@ -68,68 +77,117 @@ class Face:
         self.level = 0.0
         self.blink_at = 2.0
         self.glance_at = 4.0
-        self.glance = 0.0
+        self.glance = (0.0, 0.0)
+        self.drawn: list | None = None
 
     def step(self, state: str, level: float, t: float, dt: float) -> None:
+        self.level = _mix(self.level, level, 1 - math.exp(-dt / 0.04))
         target = replace(POSES.get(state, POSES["error"]))
         if state == "idle":
             if t > self.glance_at:
-                self.glance = self.random.choice([-0.09, 0.0, 0.0, 0.09])
-                self.glance_at = t + self.random.uniform(2, 6)
-            target.look_x = self.glance
-            target.look_y = 0.012 * math.sin(t * 1.3)
-        elif state == "thinking":
-            target.look_x = 0.10 * math.sin(t * 1.6)
-        # Settles in about 100 ms: quick, but visibly a movement.
-        k = 1 - math.exp(-dt / 0.06)
+                self.glance = self.random.choice(
+                    [(0, 0), (0, 0), (-5, 0), (5, 0), (-4, -3), (4, -3)])
+                self.glance_at = t + self.random.uniform(1.5, 5)
+            target.look_x, target.look_y = self.glance
+            target.light = 0.92 + 0.08 * math.sin(t * 1.5)
+        elif state == "listening":
+            target.width += 2.5 * self.level
+            target.height += 3.5 * self.level
+            target.light = 0.8 + 0.2 * self.level
+        elif state == "speaking":
+            target.height += 12 * self.level
+            target.stroke += 0.7 * self.level
+        elif state == "error":
+            target.light = 0.65 + 0.25 * math.sin(t * 3)
+        elif state == "disconnected":
+            target.light = 0.28 + 0.10 * math.sin(t * 1.1)
+        # Settles in about 100 ms: quick, but visibly a movement. Loudness
+        # must keep up with syllables, so it is quicker.
+        k = 1 - math.exp(-dt / (0.03 if state == "speaking" else 0.06))
         self.pose = Pose(**{name: _mix(getattr(self.pose, name),
                                        getattr(target, name), k)
                             for name in vars(target)})
-        self.level = _mix(self.level, level, 1 - math.exp(-dt / 0.04))
 
-    def _blink(self, state: str, t: float) -> float:
-        """1 with eyes open, towards 0 while they are shut."""
+    def _open(self, state: str, t: float) -> float:
+        """1 with the eye open, towards 0 while it blinks."""
         if state in ("disconnected", "error"):
             return 1.0
-        if t > self.blink_at + 0.16:
+        if t > self.blink_at + 0.18:
             self.blink_at = t + self.random.uniform(2.5, 6.5)
-        phase = (t - self.blink_at) / 0.16
-        return 1 - 0.92 * math.sin(math.pi * phase) if 0 < phase < 1 else 1.0
+        phase = (t - self.blink_at) / 0.18
+        return 1 - 0.95 * math.sin(math.pi * phase) if 0 < phase < 1 else 1.0
 
-    def draw(self, surface, state: str, t: float) -> None:
+    def cells(self, state: str, t: float) -> list:
+        """The lit cells as (column, row, colour)."""
+        p, wide = self.pose, self._open(state, t)
+        height = p.height * wide
+        # Whole cells only: a shape gliding between cells would shimmer.
+        x0, y0 = GRID // 2 + round(p.look_x), GRID // 2 + round(p.look_y)
+        top, bottom = y0 - height / 2, y0 + height / 2
+        left, right = x0 - p.width, x0 + p.width
+        sides = [(left, bottom, x0, top), (x0, top, right, bottom)]
+        if p.base > 0.05:
+            half = p.width * p.base
+            sides.append((right, bottom, right - half, bottom))
+            sides.append((left + half, bottom, left, bottom))
+        starts = (0.0, 1.0, 2.0, 2.5)       # of each side, on the way round
+        lengths = (1.0, 1.0, 0.5, 0.5)
+        head = t * 2.6 % 3
+        reach = p.stroke + 1
+        lit = []
+        rows = range(max(0, int(min(top, bottom) - reach)),
+                     min(GRID, int(max(top, bottom) + reach) + 2))
+        for row in rows:
+            for col in range(max(0, int(left - reach)),
+                             min(GRID, int(right + reach) + 2)):
+                (d, k), n = min((_along(col, row, *side), n)
+                                for n, side in enumerate(sides))
+                if d > p.stroke:
+                    continue
+                light = p.light
+                if p.chase > 0.02:
+                    behind = (head - starts[n] - k * lengths[n]) % 3
+                    light *= 1 - p.chase * (1 - max(0.16, 1 - behind / 1.6))
+                colour = _mix(_mix(HOT, AMBER, (d / p.stroke) ** 2 * 0.75),
+                              RED, p.red * 0.85)
+                light = max(0.0, min(1.0, light))
+                colour = _mix(EMBER, colour, light ** 0.7)
+                # In steps, so that slow breathing does not mean a new
+                # picture every frame.
+                light = round(light * 48) / 48
+                lit.append((col, row, tuple(
+                    round(c) for c in _mix(BACKGROUND, colour, light))))
+        return lit
+
+    def draw(self, surface, state: str, t: float) -> bool:
+        """False if the picture is still the one drawn last time."""
         import pygame
-        p, w, h = self.pose, *surface.get_size()
-        r, cx, cy = min(w, h) / 2, w / 2, h / 2
+        cells = self.cells(state, t)
+        if cells == self.drawn:
+            return False
+        self.drawn = cells
+        w, h = surface.get_size()
+        cell = max(1, min(w, h) // GRID)
+        size = cell * GRID
+        corner = (w - size) // 2, (h - size) // 2
+        lit = pygame.Surface((GRID, GRID), 0, 24)
+        for col, row, colour in cells:
+            lit.set_at((col, row), colour)
+        glow = pygame.Surface((GRID, GRID), 0, 24)
         surface.fill(BACKGROUND)
-
-        def pill(x, y, width, height, colour):
-            rect = pygame.Rect(0, 0, max(1, round(width * r)),
-                               max(1, round(height * r)))
-            rect.center = round(cx + x * r), round(cy + y * r)
-            pygame.draw.rect(surface, colour, rect,
-                             border_radius=min(rect.size) // 2)
-
-        def dim(amount):
-            return _mix(BACKGROUND, p.colour, max(0.0, min(1.0, amount)))
-
-        if p.ring > 0.02:
-            thickness = 0.02 + 0.07 * self.level
-            pygame.draw.circle(surface, dim(p.ring * (0.35 + 0.65 * self.level)),
-                               (cx, cy), round(0.94 * r),
-                               max(1, round(thickness * r)))
-        eye_h = max(0.03, p.eye_h * self._blink(state, t))
-        for side in (-1, 1):
-            pill(side * 0.31 + p.look_x, p.eye_y + p.look_y, p.eye_w, eye_h,
-                 p.colour)
-        if p.mouth_w > 0.02:
-            talk = self.level if state == "speaking" else 0.0
-            pill(p.look_x * 0.5, 0.40, p.mouth_w * (1 - 0.25 * talk),
-                 p.mouth_h + 0.22 * talk, p.colour)
-        if p.dots > 0.02:
-            for i in (-1, 0, 1):
-                pulse = 0.5 + 0.5 * math.sin(t * 5 - i * 1.1)
-                pill(i * 0.14, 0.42, 0.07, 0.07,
-                     dim(p.dots * (0.25 + 0.75 * pulse)))
+        # The glow: the same picture, blurred by shrinking it, added below.
+        for small, strength in ((GRID // 3, 105), (GRID // 8, 75)):
+            blur = pygame.transform.smoothscale(lit, (small, small))
+            blur.fill((strength, strength * 7 // 10, strength // 3),
+                      special_flags=pygame.BLEND_RGB_MULT)
+            blur = pygame.transform.smoothscale(blur, (GRID, GRID))
+            glow.blit(blur, (0, 0), special_flags=pygame.BLEND_RGB_ADD)
+        surface.blit(pygame.transform.smoothscale(glow, (size, size)), corner,
+                     special_flags=pygame.BLEND_RGB_ADD)
+        eye = pygame.transform.scale(lit, (size, size))
+        eye.set_colorkey((0, 0, 0))
+        surface.blit(eye, corner)
+        return True
 
 
 def run(pipe, fps: int = FPS, window: int | None = None) -> None:
@@ -145,9 +203,6 @@ def run(pipe, fps: int = FPS, window: int | None = None) -> None:
     else:
         screen = pygame.display.set_mode((0, 0), pygame.FULLSCREEN)
         pygame.mouse.set_visible(False)
-    # Drawn at twice the size and scaled down, which smooths the edges.
-    w, h = screen.get_size()
-    canvas = pygame.Surface((w * 2, h * 2)).convert()
     clock, face = pygame.time.Clock(), Face()
     state, level = "disconnected", 0.0
     start = time.monotonic()
@@ -162,34 +217,36 @@ def run(pipe, fps: int = FPS, window: int | None = None) -> None:
             return
         t = time.monotonic() - start
         face.step(state, level, t, dt)
-        face.draw(canvas, state, t)
-        pygame.transform.smoothscale(canvas, (w, h), screen)
-        pygame.display.flip()
+        if face.draw(screen, state, t):
+            pygame.display.flip()
 
 
-def preview(path: str, size: int = 300) -> None:
+def preview(path: str, size: int = 240) -> None:
     import pygame
     pygame.font.init()
-    font = pygame.font.Font(None, 28)
-    sheet = pygame.Surface((size * 3, (size + 34) * 2))
+    font, moments, margin = pygame.font.Font(None, 28), 5, 150
+    sheet = pygame.Surface((margin + size * moments, size * len(POSES)))
     sheet.fill((40, 42, 48))
-    for i, state in enumerate(POSES):
-        face, canvas = Face(seed=1), pygame.Surface((size * 2, size * 2))
-        level = 0.7 if state in ("listening", "speaking") else 0.0
-        for n in range(40):
-            face.step(state, level, n / FPS, 1 / FPS)
-        face.draw(canvas, state, 1.3)
-        small = pygame.transform.smoothscale(canvas, (size, size))
-        # Show what the round panel shows.
-        mask = pygame.Surface((size, size), pygame.SRCALPHA)
-        mask.fill((40, 42, 48, 255))
-        pygame.draw.circle(mask, (0, 0, 0, 0), (size // 2, size // 2),
-                           size // 2)
-        small.blit(mask, (0, 0))
-        x, y = i % 3 * size, i // 3 * (size + 34)
-        sheet.blit(small, (x, y))
+    # Show what the round panel shows.
+    mask = pygame.Surface((size, size), pygame.SRCALPHA)
+    mask.fill((40, 42, 48, 255))
+    pygame.draw.circle(mask, (0, 0, 0, 0), (size // 2, size // 2),
+                       size // 2 - 4)
+    for y, state in enumerate(POSES):
         label = font.render(state, True, (220, 220, 220))
-        sheet.blit(label, (x + (size - label.get_width()) // 2, y + size + 6))
+        sheet.blit(label, (12, y * size + size // 2 - 10))
+        face, canvas, x = Face(seed=4), pygame.Surface((size, size)), 0
+        for n in range(1, 12 * moments + 1):
+            t = 1.2 + n / FPS
+            level = (abs(math.sin(t * 7))
+                     if state in ("listening", "speaking") else 0.0)
+            face.step(state, level, t, 1 / FPS)
+            if n % 12 == 0:
+                face.drawn = None  # every moment needs its picture
+                face.draw(canvas, state, t)
+                canvas.blit(mask, (0, 0))
+                sheet.blit(canvas, (margin + x * size, y * size))
+                x += 1
     pygame.image.save(sheet, path)
 
 

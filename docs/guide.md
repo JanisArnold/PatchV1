@@ -55,6 +55,20 @@ client with `/memory`, `/remember I'm allergic to peanuts`, `/forget 3`.
 Forgetting removes the fact. The sentence it came from stays in the database
 and can still be found.
 
+## Talking to it without a button
+
+- **"Hey PATCH, what's the time?"** You can also say only "Hey PATCH", wait
+  for the triangle, and then ask.
+- **After an answer** you have 8 seconds to go on without its name. The
+  triangle shows that it is listening.
+- **"Hey PATCH, just listen"** for a long story. Pauses are fine. "That's it"
+  ends it. The limit is ten minutes.
+- **"Never mind"** or "stop" sends it back to sleep.
+- While it speaks, it does not hear you.
+
+Everything the microphone hears goes to your NAS, and nowhere else. What does
+not begin with its name is thrown away at once.
+
 ## Timers and reminders
 
 "Set a timer for ten minutes", "remind me tomorrow at three to call my mum",
@@ -88,7 +102,7 @@ text, and the device stays silent.
 | Timers, reminders, web page | Work on the PC |
 | Phase 4: the Pi | Written and tested with fake sound hardware; **never run on a Pi** |
 | Phase 5: the face | Drawn and running on the PC; never seen on the round display |
-| Phase 6: hands-free | Not started. It needs a decision from you |
+| Phase 6: hands-free | Works on the PC; not yet with a real voice on the NAS |
 
 The dev client and the acceptance test already let you talk to it today, with
 no hardware, by typing.
@@ -146,8 +160,8 @@ None of these block steps 1 to 4. The recommendation is what I would do.
 | **Which voice?** | **Decided 2026-12-28:** Piper `en_GB-northern_english_male-medium`. Second choice: `en_US-joe-medium` | It may sound robotic; speed matters more |
 | **Which recogniser?** | Parakeet (set now), Whisper, Moonshine | Keep it, then check it on your own voice |
 | **Its character** | [core/persona.md](../core/persona.md) is plain text. Now: warm, brief, honest | Live with it for a week, then change it |
-| **Its face** | Now: two eyes, a mouth, a coloured ring. See it with `python -m pi.face --demo` | Try it on the real display first |
-| **Hands-free?** | (a) stay with the button, (b) a USB speakerphone with echo cancellation, (c) echo cancellation in software | (a) for now. If hands-free, (b): it buys away the hardest problem |
+| **Its face** | **Decided 2026-12-28:** one amber pixel eye, shaped like a triangle. See it with `python -m pi.face --demo` | Check size and brightness on the real display |
+| **How does it know you mean it?** (no button) | **Decided 2026-12-28:** you say its name | Later: a speakerphone with echo cancellation, so you can interrupt it, and a mute switch |
 | **What may it keep?** | Everything forever (now), or delete old sentences after a while | Keep it, but decide on purpose: it is a diary |
 | **Old memories** | V0's `data/patch.db` can be imported or left behind | Leave it, unless something in it matters to you |
 | **Backups** | Now on the same NAS volume, which does not survive a disk failure | Include `patch/data/backups` in your normal NAS backup |

@@ -26,6 +26,9 @@ IDLE, LISTENING, THINKING, SPEAKING, ERROR = (
 # Turns PATCH starts itself, such as a due reminder, are numbered from here, so
 # they can never be mistaken for one the client counted.
 SERVER_TURNS = 1 << 31
+# Microphone frames with this id belong to no turn: the microphone is open, and
+# patch-core decides what is meant for it.
+OPEN_MIC = 0
 
 
 def pack_audio(turn: int, pcm: bytes) -> bytes:

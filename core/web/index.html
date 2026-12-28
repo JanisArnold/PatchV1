@@ -30,28 +30,19 @@ p { margin: 0; }
 .soft { color: var(--soft); }
 .small { font-size: .875rem; }
 
-/* The device's own face, small. */
+/* The device's own eye, small. The shapes come from pi/face.py. */
 #face {
   flex: none; width: 4.5rem; height: 4.5rem; border-radius: 50%;
-  background: #06080e; position: relative; --ink: #5c667a;
+  background: #090807;
 }
-#face i {
-  position: absolute; background: var(--ink); border-radius: 99px;
-  transition: all .15s;
-}
-#face i:nth-child(1), #face i:nth-child(2) {
-  width: 12%; height: 22%; top: 34%;
-}
-#face i:nth-child(1) { left: 28%; }
-#face i:nth-child(2) { right: 28%; }
-#face i:nth-child(3) { width: 12%; height: 3%; left: 44%; top: 69%; }
-#face[data-s=idle], #face[data-s=speaking] { --ink: #96e1ff; }
-#face[data-s=listening] { --ink: #8cffcd; box-shadow: inset 0 0 0 3px #8cffcd; }
-#face[data-s=thinking] { --ink: #beaaff; }
-#face[data-s=error] { --ink: #ffb054; }
-#face[data-s=speaking] i:nth-child(3) { height: 11%; top: 65%; }
-#face[data-s=error] i:nth-child(-n+2) { height: 7%; top: 42%; }
-#face[data-s=disconnected] i:nth-child(-n+2) { height: 3%; top: 48%; width: 16%; }
+#face svg { width: 100%; height: 100%; display: block; }
+#face path { display: none; fill: #ffd569; filter: drop-shadow(0 0 1.5px #ff9e24); }
+#face[data-s=idle] .awake, #face[data-s=speaking] .awake,
+#face[data-s=listening] .open, #face[data-s=thinking] .open,
+#face[data-s=error] .down, #face[data-s=disconnected] .shut { display: inline; }
+#face[data-s=thinking] .open { fill: #b8701a; }
+#face[data-s=error] .down { fill: #ff5a28; filter: drop-shadow(0 0 1.5px #ff4a1c); }
+#face[data-s=disconnected] .shut { fill: #6b4a1c; filter: none; }
 
 section {
   background: var(--panel); border: 1px solid var(--line);
@@ -92,7 +83,7 @@ ul + form { margin-top: .75rem; }
 <body>
 <main>
   <header>
-    <div id="face" data-s="disconnected" aria-hidden="true"><i></i><i></i><i></i></div>
+    <div id="face" data-s="disconnected" aria-hidden="true"><svg viewBox="6 6 36 36" shape-rendering="crispEdges"><path class="awake" d="M24 18h1v1h-1zM23 19h3v1h-3zM22 20h5v1h-5zM21 21h7v1h-7zM20 22h4v1h-4zM25 22h4v1h-4zM19 23h4v1h-4zM26 23h4v1h-4zM18 24h4v1h-4zM27 24h4v1h-4zM17 25h4v1h-4zM28 25h4v1h-4zM16 26h4v1h-4zM29 26h4v1h-4zM15 27h4v1h-4zM30 27h4v1h-4zM14 28h4v1h-4zM31 28h4v1h-4zM14 29h3v1h-3zM32 29h3v1h-3zM15 30h1v1h-1zM33 30h1v1h-1z"/><path class="open" d="M24 13h1v1h-1zM23 14h3v1h-3zM22 15h5v1h-5zM22 16h5v1h-5zM21 17h7v1h-7zM20 18h4v1h-4zM25 18h4v1h-4zM20 19h4v1h-4zM25 19h4v1h-4zM19 20h4v1h-4zM26 20h4v1h-4zM18 21h4v1h-4zM27 21h4v1h-4zM18 22h4v1h-4zM27 22h4v1h-4zM17 23h4v1h-4zM28 23h4v1h-4zM16 24h5v1h-5zM28 24h5v1h-5zM16 25h4v1h-4zM29 25h4v1h-4zM15 26h4v1h-4zM30 26h4v1h-4zM15 27h4v1h-4zM30 27h4v1h-4zM14 28h4v1h-4zM31 28h4v1h-4zM13 29h4v1h-4zM32 29h4v1h-4zM13 30h4v1h-4zM32 30h4v1h-4zM12 31h4v1h-4zM33 31h4v1h-4zM11 32h27v1h-27zM11 33h27v1h-27zM11 34h27v1h-27zM12 35h25v1h-25z"/><path class="down" d="M15 18h3v1h-3zM31 18h3v1h-3zM15 19h4v1h-4zM30 19h4v1h-4zM15 20h4v1h-4zM30 20h4v1h-4zM16 21h4v1h-4zM29 21h4v1h-4zM17 22h4v1h-4zM28 22h4v1h-4zM18 23h4v1h-4zM27 23h4v1h-4zM18 24h5v1h-5zM26 24h5v1h-5zM19 25h4v1h-4zM26 25h4v1h-4zM20 26h4v1h-4zM25 26h4v1h-4zM21 27h7v1h-7zM22 28h5v1h-5zM22 29h5v1h-5zM23 30h3v1h-3z"/><path class="shut" d="M17 23h15v1h-15zM16 24h17v1h-17zM17 25h15v1h-15z"/></svg></div>
     <div>
       <h1>PATCH</h1>
       <p id="status" class="soft" role="status">Connecting…</p>

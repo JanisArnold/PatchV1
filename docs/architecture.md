@@ -53,7 +53,8 @@ after the `cancel` and gets played — the Pi must be able to drop stale frames.
 | Message | Type | Meaning |
 |---|---|---|
 | `{"t":"hello","token":...,"caps":{...}}` | json | on connect: shared secret, capture rate, display size |
-| `{"t":"utterance_start","turn":n}` | json | user began speaking |
+| `{"t":"mic","open":true}` | json | hands-free: audio with turn id 0 follows all the time |
+| `{"t":"utterance_start","turn":n}` | json | user began speaking (button) |
 | audio chunk | binary | turn id + 16 kHz mono s16le, 20 ms frames |
 | `{"t":"utterance_end","turn":n}` | json | user stopped; transcribe and reply |
 | `{"t":"cancel","turn":n}` | json | barge-in — stop generating, drop queued audio |
@@ -253,6 +254,38 @@ tokens could block the user's turn for its full evaluation time.
 
 `patch-core` asks the server for its number of slots. If there is a second one,
 background jobs use it.
+
+### Long utterances
+
+Someone may talk for up to ten minutes (`core/listen.py`). The recording is cut
+at pauses into pieces of 12 to 25 seconds, and each is transcribed while the
+person is still talking. After each piece the model also reads what was said so
+far (`Session._read_ahead`). So at the end only the last piece is left to do.
+Tested on four cores of the PC with 5:09 minutes of speech and the real model:
+892 words arrived, 94 tokens were still new, first audio came after 1.7 s.
+
+Notes then go after the message instead of before it, because its beginning is
+already in the cache. If a long message does not fit into the context, older
+history leaves the prompt first; it is still summarised later.
+
+### Hands-free
+
+With an open microphone the client streams everything to `patch-core`, and
+`core/handsfree.py` decides there what is meant for PATCH. Silero's detector
+finds speech (0.2 ms per 32 ms of sound). When speech starts, Parakeet
+transcribes its first 1.8 seconds at most, and unless that begins with PATCH's
+name the recording is dropped: not stored, not logged, not shown to the model.
+No wake word had to be trained. Each sentence spoken in the room costs one
+short transcription.
+
+A pause of 1.0 s ends a question, 1.6 s a longer story. After PATCH has spoken,
+an answer needs no name for 8 seconds. "Just listen" switches pauses off until
+"that's it", or 30 seconds of silence. While PATCH thinks or speaks the
+microphone is ignored, because it would hear itself; so interrupting by voice
+needs a microphone with echo cancellation, and is not built yet.
+
+Turns that begin this way are numbered by the server and announced with
+`{"t":"announce","turn":n,"by":"voice"}`.
 
 ### Sharing four cores
 

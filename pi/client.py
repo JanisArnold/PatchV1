@@ -12,8 +12,8 @@ import time
 
 import aiohttp
 
-from core.protocol import (CAPTURE_RATE, IDLE, LISTENING, SPEAKING, THINKING,
-                           msg, pack_audio, unpack_audio)
+from core.protocol import (CAPTURE_RATE, IDLE, LISTENING, OPEN_MIC, SPEAKING,
+                           THINKING, msg, pack_audio, unpack_audio)
 
 log = logging.getLogger("patch.client")
 
@@ -23,12 +23,14 @@ HEARTBEAT_S = 5
 RETRY_FIRST_S, RETRY_MAX_S = 0.5, 10
 # A shorter press is a slip of the finger.
 MIN_PRESS_S = 0.3
-# The server stops listening at 60 s.
-MAX_PRESS_S = 55
+# The server stops listening after ten minutes.
+MAX_PRESS_S = 590
 
 
 class Client:
-    def __init__(self, url: str, token: str, mic, speaker):
+    def __init__(self, url: str, token: str, mic, speaker,
+                 hands_free: bool = False):
+        self.hands_free = hands_free
         self.url, self.token = url, token
         self.mic, self.speaker = mic, speaker
         self.connected = False
@@ -58,7 +60,7 @@ class Client:
 
     @property
     def level(self) -> float:
-        if self.pressed_at is not None:
+        if self.state == LISTENING:
             return self.mic.level
         return self.speaker.level
 
@@ -96,6 +98,9 @@ class Client:
     def _stop_listening(self) -> None:
         self.pressed_at = None
         self.mic.on_frame = None
+        if self.hands_free and self.connected:
+            self.mic.on_frame = lambda frame: self._out.put_nowait(
+                pack_audio(OPEN_MIC, frame))
         if self._limit:
             self._limit.cancel()
 
@@ -131,6 +136,9 @@ class Client:
         self._out = asyncio.Queue()  # nothing from before the outage
         self.server_state = IDLE
         self.connected = True
+        if self.hands_free:
+            self._out.put_nowait(msg("mic", open=True))
+            self._stop_listening()  # opens it
         log.info("connected to %s", self.url)
         return True
 

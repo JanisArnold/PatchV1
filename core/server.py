@@ -89,6 +89,8 @@ class Server:
                 elif m.type == WSMsgType.ERROR:
                     log.warning("socket error: %s", ws.exception())
         finally:
+            if session.mic:
+                session.mic.wait()
             await session.abort()
             if self.session is session:
                 self.session = None

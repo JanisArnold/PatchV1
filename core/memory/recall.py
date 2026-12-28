@@ -50,9 +50,11 @@ def notes_for(text: str, store: Store, now: datetime | None = None) -> list[str]
     return notes
 
 
-def with_notes(text: str, notes: list[str]) -> str:
+def with_notes(text: str, notes: list[str], after: bool = False) -> str:
     if not notes:
         return text
+    if after:
+        return text + "\n[Your notes:\n" + "\n".join(notes) + "]"
     return "[Your notes:\n" + "\n".join(notes) + "]\n" + text
 
 

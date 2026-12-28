@@ -6,6 +6,10 @@ Enter starts talking, Enter again stops. Pressing Enter while PATCH is
 thinking or speaking interrupts it and starts a new utterance (barge-in).
 Type q and Enter to quit.
 
+With --hands-free no key is needed: say "Hey PATCH, ...". After an answer it
+keeps listening for a few seconds. "Hey PATCH, just listen" starts a long
+story, "that's it" ends it. Hands-free talk is not saved as clips.
+
 Anything else you type is sent as if you had said it, so PATCH can be tried
 without a microphone. Commands:
 
@@ -36,8 +40,8 @@ import numpy as np
 import sounddevice as sd
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from core.protocol import (CAPTURE_RATE, FRAME_MS, msg, pack_audio,  # noqa: E402
-                           unpack_audio)
+from core.protocol import (CAPTURE_RATE, FRAME_MS, OPEN_MIC, msg,  # noqa: E402
+                           pack_audio, unpack_audio)
 
 CLIPS = Path(__file__).resolve().parent / "clips"
 FRAME = CAPTURE_RATE * FRAME_MS // 1000
@@ -102,6 +106,9 @@ async def run(args) -> None:
             data = bytes(indata)
             recording["pcm"] += data
             loop.call_soon_threadsafe(out.put_nowait, pack_audio(turn, data))
+        elif args.hands_free:
+            loop.call_soon_threadsafe(out.put_nowait,
+                                      pack_audio(OPEN_MIC, bytes(indata)))
 
     def read_keys():
         # readline, not `for line in sys.stdin`, which reads ahead in blocks.
@@ -129,6 +136,9 @@ async def run(args) -> None:
             return
         print("connected. Enter = talk / stop / interrupt, or type a message. "
               "/memory, q = quit.")
+        if mic and args.hands_free:
+            out.put_nowait(msg("mic", open=True))
+            print("The microphone is open. Say: Hey PATCH, how are you?")
         if mic:
             mic.start()
         state = {"turn": 0, "hearing": 0, "server": "idle"}
@@ -164,7 +174,8 @@ async def run(args) -> None:
                         save_clip(pcm, d["text"])
                 elif t == "announce":
                     state["hearing"] = d["turn"]
-                    print("  (PATCH speaks up)")
+                    if d.get("by") != "voice":
+                        print("  (PATCH speaks up)")
                 elif t == "speech_start" and d["turn"] == state["hearing"]:
                     player.start(d["turn"], d["rate"])
                 elif t == "say":
@@ -259,6 +270,8 @@ def main() -> None:
                    help="sounddevice input name or index; see --list-devices")
     p.add_argument("--output-device", default=None)
     p.add_argument("--list-devices", action="store_true")
+    p.add_argument("--hands-free", action="store_true",
+                   help="keep the microphone open and react to 'Hey PATCH'")
     p.add_argument("--no-save", action="store_true",
                    help="do not save utterances to tools/clips/")
     args = p.parse_args()

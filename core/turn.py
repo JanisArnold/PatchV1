@@ -19,7 +19,9 @@ from collections import deque
 from pathlib import Path
 from typing import Awaitable, Callable
 
-from core.protocol import SPEAKING, THINKING, msg, pack_audio
+from core.protocol import (CAPTURE_RATE, SPEAKING, THINKING, msg,
+                           pack_audio)
+from core.listen import Listener
 from core.prompt import Conversation
 from core.services.llama import Llama, Timings
 from core.services.stt import STT
@@ -78,6 +80,8 @@ class Services:
     # Looks at every utterance first. If it returns a reply, that is spoken and
     # the language model is not asked.
     skill: Callable[[str], str | None] | None = None
+    # Makes a speech detector for a client with an open microphone.
+    make_vad: Callable[[], Callable[[bytes], float]] | None = None
     # Called whenever the user starts something, on any client.
     on_user: Callable[[], None] | None = None
     # The last turns, for the web page.
@@ -106,16 +110,16 @@ def _proc(path: str, key: str) -> int | None:
     return None
 
 
-async def run_turn(turn: int, said: bytes | str, conv: Conversation, svc: Services,
+async def run_turn(turn: int, said: Listener | str, conv: Conversation, svc: Services,
                    send: Send, set_state: Callable[[str], Awaitable[None]],
-                   capture_rate: int = 16000,
                    silent: bool = False) -> TurnRecord:
     """`silent` sends the reply as text only."""
     tts = None if silent else svc.tts
     rec = TurnRecord(turn=turn, ts=time.strftime("%Y-%m-%dT%H:%M:%S"),
                      audio_ms=0 if isinstance(said, str)
-                     else len(said) * 1000 // (2 * capture_rate))
-    t0 = time.perf_counter()
+                     else said.samples * 1000 // CAPTURE_RATE)
+    # Hands-free, recognition is done before the turn starts; it still counts.
+    t0 = getattr(said, "ended", None) or time.perf_counter()
     faults = _proc("/proc/vmstat", "pgmajfault")
 
     def ms() -> int:
@@ -131,7 +135,7 @@ async def run_turn(turn: int, said: bytes | str, conv: Conversation, svc: Servic
         if isinstance(said, str):
             text = said
         else:
-            text = await svc.stt.transcribe(said)
+            text = await said.finish()
             rec.stt_ms = ms()
         rec.user = text
         await send(msg("transcript", turn=turn, text=text))
@@ -140,7 +144,8 @@ async def run_turn(turn: int, said: bytes | str, conv: Conversation, svc: Servic
             rec.outcome = "empty"
             return rec
 
-        if svc.skill and (answer := svc.skill(text)):
+        # A command is short. In a long story, "remind me" is part of it.
+        if svc.skill and len(text) < 400 and (answer := svc.skill(text)):
             rec.outcome = "skill"
             reply_parts.append(answer)
             queue = asyncio.Queue()
@@ -149,7 +154,8 @@ async def run_turn(turn: int, said: bytes | str, conv: Conversation, svc: Servic
             await _speak(turn, queue, tts, send, set_state, rec, ms, spoken)
             return rec
 
-        sent = conv.prepare(text)
+        sent = conv.prepare(text, notes_after=not isinstance(said, str)
+                            and len(said.pieces) > 1)
         rec.notes = len(conv.last_notes)
         prompt = await svc.llama.render(conv.messages(sent))
         rec.render_ms = ms()
