@@ -17,6 +17,7 @@ import asyncio
 import logging
 import multiprocessing
 import os
+import subprocess
 import sys
 import threading
 
@@ -47,6 +48,13 @@ def connect_button(pin: str, client: Client):
     thread = threading.Thread(target=read, daemon=True)
     thread.start()
     return thread
+
+
+def power(how: str) -> None:
+    """pi/install.sh allows the service exactly these two commands."""
+    subprocess.run(["sudo", "-n", "/usr/bin/systemctl",
+                    {"off": "poweroff", "restart": "reboot"}[how]],
+                   check=True, timeout=20)
 
 
 async def drive_face(client: Client) -> None:
@@ -86,7 +94,8 @@ async def main() -> None:
     mic = Mic(env("PATCH_MIC", "default"))
     client = Client(url, env("PATCH_TOKEN", ""), mic,
                     Speaker(env("PATCH_SPEAKER", "default")),
-                    hands_free=env("PATCH_HANDS_FREE", "1") != "0")
+                    hands_free=env("PATCH_HANDS_FREE", "1") != "0",
+                    power=power)
     button = connect_button(env("PATCH_BUTTON_PIN", "none"), client)  # noqa: F841
     jobs = [client.run(), mic.run()]
     if env("PATCH_FACE", "1") != "0":

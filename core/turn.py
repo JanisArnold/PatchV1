@@ -45,6 +45,8 @@ class TurnRecord:
     outcome: str = "ok"
     error: str = ""
     audio_ms: int = 0        # length of the user's utterance
+    # Hands-free: the silence before that. first_audio_ms starts after it.
+    pause_ms: int = 0
     stt_ms: int | None = None
     render_ms: int | None = None
     prompt_n: int | None = None
@@ -112,12 +114,17 @@ def _proc(path: str, key: str) -> int | None:
 
 async def run_turn(turn: int, said: Listener | str, conv: Conversation, svc: Services,
                    send: Send, set_state: Callable[[str], Awaitable[None]],
-                   silent: bool = False) -> TurnRecord:
-    """`silent` sends the reply as text only."""
+                   silent: bool = False,
+                   skill: Callable[[str], str | None] | None = None
+                   ) -> TurnRecord:
+    """`silent` sends the reply as text only. `skill` replaces the one in
+    `svc`."""
+    skill = skill or svc.skill
     tts = None if silent else svc.tts
     rec = TurnRecord(turn=turn, ts=time.strftime("%Y-%m-%dT%H:%M:%S"),
                      audio_ms=0 if isinstance(said, str)
-                     else said.samples * 1000 // CAPTURE_RATE)
+                     else said.samples * 1000 // CAPTURE_RATE,
+                     pause_ms=getattr(said, "pause_ms", 0))
     # Hands-free, recognition is done before the turn starts; it still counts.
     t0 = getattr(said, "ended", None) or time.perf_counter()
     faults = _proc("/proc/vmstat", "pgmajfault")
@@ -145,7 +152,7 @@ async def run_turn(turn: int, said: Listener | str, conv: Conversation, svc: Ser
             return rec
 
         # A command is short. In a long story, "remind me" is part of it.
-        if svc.skill and len(text) < 400 and (answer := svc.skill(text)):
+        if skill and len(text) < 400 and (answer := skill(text)):
             rec.outcome = "skill"
             reply_parts.append(answer)
             queue = asyncio.Queue()

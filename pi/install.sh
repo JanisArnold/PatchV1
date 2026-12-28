@@ -86,6 +86,12 @@ if [ -f "$cmdline" ] && ! grep -q 'vt.global_cursor_default=0' "$cmdline"; then
   sed -i -E '1 s/console=tty1/console=tty3/; 1 s/$/ quiet loglevel=3 logo.nologo vt.global_cursor_default=0/' "$cmdline"
 fi
 
+# "Hey PATCH, shut down": the service may do these two things as root, no more.
+sudoers=$(mktemp)
+echo 'patch ALL=(root) NOPASSWD: /usr/bin/systemctl poweroff, /usr/bin/systemctl reboot' > "$sudoers"
+visudo -cqf "$sudoers" && install -m 440 "$sudoers" /etc/sudoers.d/patch
+rm -f "$sudoers"
+
 install -m 644 "$repo"/pi/patch-pi.service /etc/systemd/system/
 systemctl daemon-reload
 systemctl enable patch-pi

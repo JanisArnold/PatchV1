@@ -15,11 +15,13 @@ QUIET = b"\0\0" * 1600   # 0.1 s
 class ScriptSTT:
     def __init__(self, *sentences):
         self.sentences = sentences
+        self.calls = 0
 
     def say(self, n, seconds=1.0):
         return np.full(int(16000 * seconds), (n + 1) * 1000, "<i2").tobytes()
 
     async def transcribe(self, pcm):
+        self.calls += 1
         a = np.frombuffer(pcm, np.int16) // 1000
         heard = [int(v) - 1 for i, v in enumerate(a)
                  if v and (i == 0 or a[i - 1] != v)]
@@ -125,6 +127,25 @@ class HandsFreeTests(unittest.IsolatedAsyncioTestCase):
         await asyncio.sleep(0.1)
         self.assertEqual(self.asked(), [])
         self.assertEqual(self.server.session.state, "idle")
+
+
+    async def test_question_is_understood_before_the_pause_is_over(self):
+        await self.boot("Hey Patch, what's the time?")
+        await self.play(0.5, 0, 0.8)    # a second of silence would end it
+        await asyncio.sleep(0.1)
+        self.assertEqual(self.mic.mode, handsfree.ACTIVE)
+        self.assertIn("What's the time?", self.fake.completions[-1]["prompt"])
+        self.assertEqual(self.asked(), [])
+        calls = self.stt.calls
+        await self.play(0.5)
+        self.assertEqual(await self.answer(), "What's the time?")
+        self.assertEqual(self.stt.calls, calls)     # not transcribed again
+
+    async def test_going_on_after_a_short_pause(self):
+        await self.boot("Hey Patch, tell me", "a joke", "about cows.")
+        await self.play(0.5, 0, 0.7, 1, 0.7, 2, 1.3)
+        self.assertEqual(await self.answer(), "Tell me a joke about cows.")
+        self.assertEqual(len(self.asked()), 1)
 
 
 class PhraseTests(unittest.TestCase):

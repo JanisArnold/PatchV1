@@ -735,6 +735,28 @@ annoying, and muting is instant and visible on the face.
 
 ## Phase 7 — Living with it
 
+### Faster answers, 2026-12-28
+
+From the last hands-free turns on the NAS (`turns.jsonl`), roughly: 1.0-1.6 s of
+silence before PATCH believes you are done, 0.5-1.7 s to recognise speech,
+0.3-1.0 s to read it, and 0.6-2.3 s for the first sentence and its sound.
+
+- **Done: use the silence** ([how](architecture.md#hands-free)). On the PC, from
+  the last word to the first sound, four questions: 2.25, 2.19, 3.12, 2.50 s
+  before; 1.90, 1.63, 2.50, 2.27 s now. The replies differ in length, so single
+  pairs are rough. **Not yet measured on the NAS.**
+- **Not done: a shorter first sentence**, by asking for it in the persona. It
+  shrank from 49 to 27 characters on average, about 0.5 s at the NAS's speed.
+  But whole replies fell from 101 to 55 characters, sounded flat, and one
+  invented a meal. Janis decides.
+- **Not done: speaking at the first comma.** Few first sentences have a useful
+  one, and every extra piece adds one of the pitch jumps Janis disliked.
+- **Open: slow outliers.** Some turns took 4 s to read a few words. Several of
+  those had over 1,000 page-ins, so parts of the 3.3 GB model came back from disk; at
+  least one had few and must have another cause, perhaps other work on the NAS.
+  This llama.cpp has `--load-mode mmap+mlock` in place of `--mlock`, but the NAS
+  had only 2.1-3.5 GB available, so locking the model could starve it.
+
 1. Compose stack on `restart: unless-stopped`, verified across a full NAS reboot.
 2. Model, voice, and persona swappable by editing config and restarting one
    container.

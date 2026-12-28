@@ -61,7 +61,7 @@ services:
         ALL_ENGINES: "0"
     # Raise the number with every update of app/. Otherwise Compose finds the
     # old image and starts that instead of building the new one.
-    image: patch-core:5
+    image: patch-core:6
     container_name: patch-core
     restart: unless-stopped
     # It waits for llama by itself, so the start order does not matter.

@@ -73,6 +73,7 @@ after the `cancel` and gets played — the Pi must be able to drop stale frames.
 | `{"t":"announce","turn":n}` | json | PATCH speaks unasked; audio for this turn follows |
 | `{"t":"say","turn":n,"text":...}` | json | the sentence whose audio follows |
 | `{"t":"metrics","turn":n,...}` | json | timings and token counts of the finished turn |
+| `{"t":"power","v":"off"}` | json | or `restart`: switch the device, once it has finished speaking. Only sent to a client with `"power":true` in its `caps` |
 
 Turns the server starts itself, such as a due reminder, are numbered from 2³¹,
 so they cannot collide with the client's own count. The client plays audio of
@@ -278,7 +279,12 @@ every 2.5, and unless PATCH's name was called the recording is dropped: not
 stored, not logged, not shown to the model. No wake word had to be trained. The
 price is that a television keeps the NAS lightly busy.
 
-A pause of 1.0 s ends a question, 1.6 s a longer story. After PATCH has spoken,
+A pause of 1.0 s ends a question, 1.6 s a longer story. That pause is used:
+after 0.35 s of silence PATCH supposes that was all, transcribes it and lets the
+model read it (`Listener.guess`, `Session.read_whole`). If the person goes on
+talking, the guess is thrown away. If the name was found at a pause, that
+transcript already is the guess. `turns.jsonl` logs the silence as `pause_ms`;
+`first_audio_ms` starts after it, so what a person waits is the sum of the two. After PATCH has spoken,
 an answer needs no name for 8 seconds. "Just listen" switches pauses off until
 "that's it", or 30 seconds of silence. While PATCH thinks or speaks the
 microphone is ignored, because it would hear itself; so interrupting by voice

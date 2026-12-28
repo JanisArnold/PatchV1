@@ -66,7 +66,8 @@ class Server:
         await ws.prepare(request)
         peer = request.remote
 
-        if not await self._hello(ws):
+        hello = await self._hello(ws)
+        if hello is None:
             await ws.close(code=4001, message=b"hello required")
             return ws
 
@@ -76,7 +77,7 @@ class Server:
             await old.abort()
             await old.ws.close(code=4000, message=b"replaced")
         session = self.session = Session(
-            ws, self.conv, self.svc, self.background)
+            ws, self.conv, self.svc, self.background, hello.get("caps"))
         log.info("client %s connected", peer)
         await session.set_state(IDLE)
 
@@ -113,19 +114,19 @@ class Server:
         self.conv.announced(text)
         await self.session.announce(text)
 
-    async def _hello(self, ws: web.WebSocketResponse) -> bool:
+    async def _hello(self, ws: web.WebSocketResponse) -> dict | None:
         try:
             m = await ws.receive(timeout=HELLO_TIMEOUT_S)
             hello = json.loads(m.data) if m.type == WSMsgType.TEXT else {}
         except (asyncio.TimeoutError, ValueError):
-            return False
+            return None
         if hello.get("t") != "hello":
-            return False
+            return None
         if not self.token_ok(str(hello.get("token", ""))):
             log.warning("client rejected: wrong token")
-            return False
+            return None
         await ws.send_str(msg("welcome", version=1))
-        return True
+        return hello
 
     # --- cache warming ----------------------------------------------------
 

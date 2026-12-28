@@ -116,6 +116,14 @@ class Conversation:
             self.last_notes.insert(0, f'A moment ago you said: "{said[1]}"')
         return with_notes(user_text, self.last_notes, notes_after)
 
+    def preview(self, user_text: str, notes_after: bool = False) -> str:
+        """What `prepare` would return, without counting as the turn."""
+        kept = self.last_notes, self._announced
+        try:
+            return self.prepare(user_text, notes_after=notes_after)
+        finally:
+            self.last_notes, self._announced = kept
+
     def announced(self, text: str) -> None:
         self._announced = datetime.now(), text
 

@@ -64,6 +64,10 @@ and can still be found.
 - **"Hey PATCH, just listen"** for a long story. Pauses are fine. "That's it"
   ends it. The limit is ten minutes.
 - **"Never mind"** or "stop" sends it back to sleep.
+- **"Hey PATCH, shut down"** switches the Raspberry Pi off properly, and
+  "restart" restarts it. It says goodbye, then the eye closes. Wait about ten
+  seconds before you unplug it. To switch it on again, reconnect the power. The NAS
+  keeps running.
 - While it speaks, it does not hear you.
 
 Everything the microphone hears goes to your NAS, and nowhere else. What does
@@ -96,13 +100,13 @@ text, and the device stays silent.
 |---|---|
 | Phase 0: can the NAS do it? | **Done**, measured on the NAS |
 | Phase 1: choose the speech engines | **Done**: Parakeet listens, Piper speaks |
-| Phase 1: the real Docker stack | Written; never built, because this PC has no Docker |
-| Phase 2: conversation | **Passes with the NAS as brain** (typed; not yet with speech recognition) |
+| Phase 1: the real Docker stack | **Runs** on the NAS |
+| Phase 2: conversation | **Works** by voice on the NAS |
 | Phase 3: memory | **Passes with the NAS as brain** |
-| Timers, reminders, web page | Work on the PC |
+| Timers, reminders, web page | Work |
 | Phase 4: the Pi | Runs on the Pi 4: hands-free voice and the eye on the round display. Recognition is weaker with the cheap USB microphone |
-| Phase 5: the face | Drawn and running on the PC; never seen on the round display |
-| Phase 6: hands-free | Works on the PC; not yet with a real voice on the NAS |
+| Phase 5: the face | **Works** on the round display |
+| Phase 6: hands-free | **Works** with a real voice, on the NAS and the Pi |
 
 The dev client and the acceptance test already let you talk to it today, with
 no hardware, by typing.
@@ -115,8 +119,11 @@ no hardware, by typing.
   "burn", and Moonshine made "Lena" into "Lina". How it copes with your accent is unknown until you speak to it.
 - **Listening takes about 0.8 s on the NAS**, up to 1.8 s in the test. The
   target was 0.4 s, and no recogniser reached it.
-- **Replies start after 3-4.5 s on the NAS**, and the first one after a start
-  takes longer. The target is 3 s.
+- **Replies start after 3-4.5 s on the NAS** (measured before the change
+  below), plus the 1 to 1.6 s of silence that tells PATCH you are done. The
+  first one after a start takes longer. Since 2026-12-28 PATCH uses that silence
+  to understand you; on the PC that saved 0.2 to 0.6 s. The NAS is slower at this,
+  so it should gain more; not yet measured there.
 
 ## Your next steps, in this order
 
@@ -142,13 +149,13 @@ llama image or its flags (throwaway memory, no talking):
 **4. Run the speech benchmark. Done on 2026-12-22**; the numbers are in the
 [plan](plan.md#phase-1--the-inference-stack).
 
-**5. Start the real stack:** put a secret into `PATCH_TOKEN` in
+**5. Start the real stack. Done on 2026-12-28:** put a secret into `PATCH_TOKEN` in
 [docker/compose.yml](../docker/compose.yml), stop the Phase 0 project, and
 create a new project from that file. If your Container Manager cannot build
 images, that is the first thing to tell me. To type to it from the PC:
 `tools/devclient.py --url ws://<NAS-IP>:8765/ws --token <your secret>`.
 
-**6. Set up the Raspberry Pi:** step by step in [pi-setup.md](pi-setup.md).
+**6. Set up the Raspberry Pi. Done on 2026-12-28.** Step by step in [pi-setup.md](pi-setup.md).
 
 ## Decisions that are yours
 
@@ -159,7 +166,7 @@ None of these block steps 1 to 4. The recommendation is what I would do.
 | **Which voice?** | **Decided 2026-12-28:** Piper `en_GB-northern_english_male-medium`. Second choice: `en_US-joe-medium` | It may sound robotic; speed matters more |
 | **Which recogniser?** | Parakeet (set now), Whisper, Moonshine | Keep it, then check it on your own voice |
 | **Its character** | [core/persona.md](../core/persona.md) is plain text. Now: warm, brief, honest | Live with it for a week, then change it |
-| **Its face** | **Decided 2026-12-28:** one amber pixel eye, shaped like a triangle. See it with `python -m pi.face --demo` | Check size and brightness on the real display |
+| **Its face** | **Decided 2026-12-28:** one amber pixel eye, shaped like a triangle. See it with `python -m pi.face --demo` | Done |
 | **How does it know you mean it?** (no button) | **Decided 2026-12-28:** you say its name | Later: a speakerphone with echo cancellation, so you can interrupt it, and a mute switch |
 | **What may it keep?** | Everything forever (now), or delete old sentences after a while | Keep it, but decide on purpose: it is a diary |
 | **Old memories** | V0's `data/patch.db` can be imported or left behind | Leave it, unless something in it matters to you |
@@ -193,7 +200,6 @@ Sorted by what you get for the effort. "Slow" means you would notice it.
 
 ### Large
 
-- **Hands-free with a wake word**, "Hey PATCH". Planned as Phase 6.
 - **Eyes.** On hold, as you decided. A camera is possible, but looking at one picture would take ten
   seconds or more on the NAS. With a faster brain it becomes realistic.
 - **More bodies**, one per room, with one shared memory.

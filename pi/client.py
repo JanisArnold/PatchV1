@@ -9,6 +9,7 @@ import asyncio
 import json
 import logging
 import time
+from typing import Callable
 
 import aiohttp
 
@@ -29,7 +30,12 @@ MAX_PRESS_S = 590
 
 class Client:
     def __init__(self, url: str, token: str, mic, speaker,
-                 hands_free: bool = False):
+                 hands_free: bool = False,
+                 power: Callable[[str], None] | None = None):
+        """`power` switches the device "off" or lets it "restart"."""
+        self.power = power
+        self._power_job: asyncio.Task | None = None
+        self.going_down = False
         self.hands_free = hands_free
         self.url, self.token = url, token
         self.mic, self.speaker = mic, speaker
@@ -48,8 +54,8 @@ class Client:
 
     @property
     def state(self) -> str:
-        if not self.connected:
-            return DISCONNECTED
+        if not self.connected or self.going_down:
+            return DISCONNECTED     # the eye is shut
         if self.pressed_at is not None:
             return LISTENING
         if self.speaker.playing:
@@ -127,7 +133,8 @@ class Client:
 
     async def _hello(self, ws) -> bool:
         await ws.send_str(msg("hello", token=self.token, caps={
-            "capture_rate": CAPTURE_RATE, "client": "pi"}))
+            "capture_rate": CAPTURE_RATE, "client": "pi",
+            "power": self.power is not None}))
         m = await ws.receive(timeout=5)
         if m.type != aiohttp.WSMsgType.TEXT:
             log.warning("patch-core refused the connection; is PATCH_TOKEN "
@@ -170,6 +177,8 @@ class Client:
             self.server_state = d["v"]
             if d.get("msg"):
                 log.warning("patch-core: %s", d["msg"])
+        elif t == "power" and self.power and d.get("v") in ("off", "restart"):
+            self._power_job = asyncio.create_task(self._go_down(d["v"], self.turn))
         elif t == "announce" and self.pressed_at is None:
             self.hearing = d["turn"]
         elif d.get("turn") != self.hearing or self.pressed_at is not None:
@@ -178,6 +187,22 @@ class Client:
             self.speaker.start(d["rate"])
         elif t == "speech_end":
             self.speaker.finish()
+
+    async def _go_down(self, how: str, turn: int) -> None:
+        """Finish speaking first. Pressing the button meanwhile stops it."""
+        deadline = time.monotonic() + 15
+        while self.speaker.playing and time.monotonic() < deadline:
+            await asyncio.sleep(0.05)
+        if self.turn != turn:
+            return
+        self.going_down = True
+        await asyncio.sleep(0.5)    # let the eye close
+        log.info("power: %s", how)
+        try:
+            await asyncio.to_thread(self.power, how)
+        except Exception as e:
+            log.warning("could not switch the device: %s", e)
+            self.going_down = False
 
     def _disconnected(self) -> None:
         self.connected = False

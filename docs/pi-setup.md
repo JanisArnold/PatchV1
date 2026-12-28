@@ -76,7 +76,8 @@ the PC first.
 ## Switching off and on
 
 PATCH starts by itself when the Pi gets power. Before unplugging it, shut it
-down, because cutting the power can damage the SD card:
+down, because cutting the power can damage the SD card. Say **"Hey PATCH, shut
+down"**, or from the PC:
 
 ```
 ssh -t <user>@patch.local sudo poweroff

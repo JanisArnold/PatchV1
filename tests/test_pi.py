@@ -4,6 +4,7 @@ import asyncio
 import unittest
 from collections import deque
 
+from core.power import wanted
 from core.protocol import CAPTURE_RATE, SERVER_TURNS
 from pi.audio import FRAME_BYTES, loudness
 from pi.client import Client
@@ -46,7 +47,9 @@ class PiClientTests(unittest.IsolatedAsyncioTestCase):
         await self.start(**options)
         url = str(self.core_srv.make_url("/ws")).replace("http", "ws", 1)
         self.mic, self.speaker = FakeMic(), FakeSpeaker()
-        self.client = Client(url, "", self.mic, self.speaker)
+        self.switched = []
+        self.client = Client(url, "", self.mic, self.speaker,
+                             power=self.switched.append)
         self.assertEqual(self.client.state, "disconnected")
         self.job = asyncio.create_task(self.client.run())
         await self.until(lambda: self.client.connected)
@@ -134,6 +137,40 @@ class PiClientTests(unittest.IsolatedAsyncioTestCase):
         await self.until(lambda: self.client.connected)
         await self.talk()
         await self.until(lambda: self.speaker.finished)
+
+
+    async def test_shut_down_waits_for_the_goodbye(self):
+        await self.boot(stt_text="Please shut down.")
+        await self.talk()
+        await self.until(lambda: self.speaker.finished)
+        await asyncio.sleep(0.2)
+        self.assertEqual(self.switched, [])     # still speaking
+        self.speaker.playing = False
+        await self.until(lambda: self.switched == ["off"])
+        self.assertEqual(self.client.state, "disconnected")
+
+    async def test_pressing_the_button_keeps_it_on(self):
+        await self.boot(stt_text="Shut down.")
+        await self.talk()
+        await self.until(lambda: self.client._power_job)
+        self.client.press()
+        await asyncio.sleep(0.8)
+        self.assertEqual(self.switched, [])
+        self.client.release()
+
+
+class PowerPhraseTests(unittest.TestCase):
+    def test_only_the_bare_command_counts(self):
+        for text in ("Shut down.", "Hey Patch, please shut yourself down",
+                     "Can you turn off, please?", "Power off", "Shutdown now.",
+                     "Turn yourself off for tonight."):
+            self.assertEqual(wanted(text), "off", text)
+        for text in ("Restart.", "Could you reboot the Pi?"):
+            self.assertEqual(wanted(text), "restart", text)
+        for text in ("I should shut down my laptop", "Turn off the timer",
+                     "They shut down the factory.", "Shut up",
+                     "How do I shut down?", "Turn off the light"):
+            self.assertIsNone(wanted(text), text)
 
 
 class LoudnessTests(unittest.TestCase):

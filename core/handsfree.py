@@ -42,6 +42,7 @@ NEXT_CHECK = frames(2.5)       # and again after every so much more
 OVERLAP = frames(1.3)          # the name may lie across two checks
 PAUSE_SHORT = frames(1.0)      # ends a question
 PAUSE_LONG = frames(1.6)       # ends a longer story, which has longer pauses
+GUESS = frames(0.35)           # start to understand after this much silence
 LONG_SPEECH = frames(6)
 AFTER_NAME = frames(6)         # "Hey PATCH" ... "what's the time?"
 FOLLOW_UP = frames(8)
@@ -214,7 +215,8 @@ class HandsFree:
             self._job(self._check_name(self._segment))
 
     async def _check_name(self, segment: bytearray) -> None:
-        size = len(segment)
+        size, spoken = len(segment), self._spoken
+        paused = self._quiet >= SEGMENT_PAUSE
         text = await self.stt.transcribe(bytes(segment))
         if self.mode != CHECKING or segment is not self._segment:
             return
@@ -222,6 +224,9 @@ class HandsFree:
         if rest is not None:
             self._activate(bytes(segment), called=True,
                            only_name=not rest.strip())
+            if paused and spoken == self._spoken and rest.strip():
+                # Nothing was said since, so this is already understood.
+                self.ear.guess(text, self.host.read_whole)
             return
         # Not for PATCH, so forget it, except for a possible half of a name.
         drop = max(0, size - OVERLAP * FRAME_BYTES)
@@ -249,6 +254,10 @@ class HandsFree:
         self.ear.feed(frame)
         if self._run >= STARTS:
             self._only_name = False
+        if self._speech:
+            self.ear.wrong_guess()
+        elif self._quiet == GUESS and not self._only_name:
+            self.ear.guess(on_guess=self.host.read_whole)
         pause = (AFTER_NAME if self._only_name
                  else PAUSE_LONG if self._spoken > LONG_SPEECH
                  else PAUSE_SHORT)
@@ -272,6 +281,7 @@ class HandsFree:
         dictated, ear = self.mode == DICTATING, self.ear
         self.mode, self.ear = ANSWERING, None
         self._tail.clear()
+        ear.pause_ms = self._quiet * SAMPLES // 16
         self.host.heard(ear, dictated)
 
     def _answering(self, _frame: bytes) -> None:

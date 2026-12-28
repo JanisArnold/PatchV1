@@ -16,6 +16,7 @@ import logging
 import numpy as np
 from aiohttp import web
 
+from core import power
 from core.background import Background
 from core.handsfree import JUST_LISTEN, NEVER_MIND, HandsFree
 from core.listen import Listener
@@ -32,9 +33,12 @@ ECHO_S = 0.5
 
 class Session:
     def __init__(self, ws: web.WebSocketResponse, conv: Conversation,
-                 svc: Services, background: Background):
+                 svc: Services, background: Background,
+                 caps: dict | None = None):
         self.ws, self.conv, self.svc = ws, conv, svc
         self.background = background
+        self.caps = caps or {}
+        self._power: str | None = None
         self.state = None
         self.listening: int | None = None   # turn id being recorded
         self.ear: Listener | None = None    # what is being recorded
@@ -131,7 +135,29 @@ class Session:
         except Exception as e:  # only a head start; the turn will notice
             log.warning("reading ahead failed: %s", e)
 
+    async def read_whole(self, text: str) -> None:
+        """The same for a message that is probably complete."""
+        if (not text.strip() or JUST_LISTEN.match(text)
+                or NEVER_MIND.match(text) or power.wanted(text)):
+            return
+        ear = self.mic.ear if self.mic else None
+        sent = self.conv.preview(text, bool(ear and ear.pieces))
+        try:
+            async with self.svc.slot:
+                await self.svc.llama.warm(await self.svc.llama.render(
+                    self.conv.messages(sent)))
+        except Exception as e:
+            log.warning("reading ahead failed: %s", e)
+
     # --- turns ------------------------------------------------------------
+
+    def _skill(self, text: str) -> str | None:
+        if wish := power.wanted(text):
+            if not self.caps.get("power"):
+                return power.CANNOT
+            self._power = wish
+            return power.ANSWERS[wish]
+        return self.svc.skill(text) if self.svc.skill else None
 
     @property
     def busy(self) -> bool:
@@ -241,11 +267,15 @@ class Session:
         self.task = asyncio.create_task(self._turn(turn, said))
 
     async def _turn(self, turn: int, said: Listener | str) -> None:
+        self._power = None
         try:
             rec = await run_turn(turn, said, self.conv, self.svc, self.send,
-                                 self.set_state)
+                                 self.set_state, skill=self._skill)
+            if self._power:     # spoken to the end, not interrupted
+                await self.send(msg("power", v=self._power))
             await self.send(msg(
-                "metrics", turn=turn, outcome=rec.outcome, stt_ms=rec.stt_ms,
+                "metrics", turn=turn, outcome=rec.outcome,
+                pause_ms=rec.pause_ms, stt_ms=rec.stt_ms,
                 first_audio_ms=rec.first_audio_ms, total_ms=rec.total_ms,
                 prompt_n=rec.prompt_n, cache_n=rec.cache_n,
                 tok_per_s=rec.tok_per_s))
